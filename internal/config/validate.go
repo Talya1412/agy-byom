@@ -6,9 +6,12 @@ import (
 	"math"
 	"net"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+var updateRepositoryPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}$`)
 
 var allowedAPITypes = map[string]bool{
 	"anthropic-messages": true,
@@ -163,6 +166,20 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 				m.DefaultMaxOut = m.MaxTokens
 			}
 		}
+	}
+
+	cfg.Update.Mode = strings.ToLower(strings.TrimSpace(cfg.Update.Mode))
+	switch cfg.Update.Mode {
+	case "notify", "auto-stage", "off":
+	default:
+		return fmt.Errorf("update.mode has unsupported value %q", cfg.Update.Mode)
+	}
+	if cfg.Update.CheckIntervalHours < 1 || cfg.Update.CheckIntervalHours > 168 {
+		return errors.New("update.checkIntervalHours must be between 1 and 168")
+	}
+	cfg.Update.Repository = strings.TrimSpace(cfg.Update.Repository)
+	if !updateRepositoryPattern.MatchString(cfg.Update.Repository) || strings.Contains(cfg.Update.Repository, "..") {
+		return errors.New("update.repository must be a valid owner/repo")
 	}
 
 	cfg.Routing.CompactionEffort = strings.ToLower(strings.TrimSpace(cfg.Routing.CompactionEffort))

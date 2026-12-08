@@ -211,6 +211,51 @@ func TestDoctorReportsInstalledPluginVersion(t *testing.T) {
 
 // --- plugin install / refresh ---
 
+func TestInstallPluginSelectsSourceByBuildOrigin(t *testing.T) {
+	dir := t.TempDir()
+	oldWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	oldOrigin := updateCLIBuildOrigin
+	t.Cleanup(func() { updateCLIBuildOrigin = oldOrigin; _ = os.Chdir(oldWd) })
+	for path, contents := range map[string]string{
+		filepath.Join(dir, "plugin", "plugin.json"):   `{"name":"stale-checkout"}`,
+		filepath.Join(dir, "explicit", "plugin.json"): `{"name":"explicit-source"}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	embedded, err := byomplugin.Assets.ReadFile("dist/plugin.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, origin, src, want string }{
+		{"release ignores checkout", "release", "", string(embedded)},
+		{"source uses checkout", "source", "", `{"name":"stale-checkout"}`},
+		{"release honors explicit source", "release", filepath.Join(dir, "explicit"), `{"name":"explicit-source"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			updateCLIBuildOrigin = tc.origin
+			dst := filepath.Join(t.TempDir(), "installed")
+			if err := installPluginFrom(tc.src, dst); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(filepath.Join(dst, "plugin.json"))
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("installed manifest = %q, error = %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestInstallPluginFallsBackToEmbeddedOutsideRepo(t *testing.T) {
 	home := cliEnv(t)
 	elsewhere := filepath.Join(home, "not-a-repo")
@@ -360,25 +405,69 @@ func TestInstallPluginWriteFailurePreservesExistingFiles(t *testing.T) {
 	}
 	home := cliEnv(t)
 	dst := filepath.Join(home, "installed-plugin")
-	if err := extractEmbeddedPlugin(dst); err != nil {
+	src := filepath.Join(home, "source-plugin")
+	if err := extractEmbeddedPlugin(src); err != nil {
 		t.Fatal(err)
 	}
-	marker := filepath.Join(dst, "a-working-file.txt")
-	if err := os.WriteFile(marker, []byte("keep me"), 0o644); err != nil {
+	exe := filepath.Join(home, "bin", "agy-byom.exe")
+	if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	blocked := filepath.Join(dst, "sidecars", "byom_studio", "ui.html")
-	if err := os.Chmod(blocked, 0o444); err != nil {
+	if err := os.WriteFile(exe, []byte("test executable"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = os.Chmod(blocked, 0o644) }()
-	if err := installPluginFrom("", dst); err == nil {
-		t.Fatal("reinstall must report the read-only target")
-	}
-	got, err := os.ReadFile(marker)
-	if err != nil || string(got) != "keep me" {
-		t.Fatalf("reinstall deleted a working file after a write failure: %q, %v", got, err)
-	}
+	withExecutable(t, exe, func() {
+		if err := installPluginFrom(src, dst); err != nil {
+			t.Fatalf("initial installation: %v", err)
+		}
+		originals := make(map[string][]byte)
+		for _, rel := range []string{"mcp_config.json", "sidecars/byom_studio/main.mjs"} {
+			data, err := os.ReadFile(filepath.Join(dst, filepath.FromSlash(rel)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			originals[rel] = data
+		}
+		var doc struct {
+			Servers map[string]struct {
+				Command string `json:"command"`
+			} `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(originals["mcp_config.json"], &doc); err != nil || doc.Servers["agy-byom-telemetry"].Command != exe {
+			t.Fatalf("initial MCP command not patched: %v, %+v", err, doc)
+		}
+		changed := filepath.Join(src, "sidecars", "byom_studio", "main.mjs")
+		if err := os.WriteFile(changed, []byte("changed source"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, "new-asset.txt"), []byte("new"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(dst, "a-working-file.txt")
+		if err := os.WriteFile(marker, []byte("keep me"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		blocked := filepath.Join(dst, "sidecars", "byom_studio", "ui.html")
+		if err := os.Chmod(blocked, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(blocked, 0o644) }()
+		if err := installPluginFrom(src, dst); err == nil {
+			t.Fatal("reinstall must report the read-only target")
+		}
+		for rel, want := range originals {
+			got, err := os.ReadFile(filepath.Join(dst, filepath.FromSlash(rel)))
+			if err != nil || string(got) != string(want) {
+				t.Errorf("reinstall changed %s after a write failure: %v", rel, err)
+			}
+		}
+		if got, err := os.ReadFile(marker); err != nil || string(got) != "keep me" {
+			t.Errorf("reinstall deleted an unrelated file after a write failure: %q, %v", got, err)
+		}
+		if _, err := os.Stat(filepath.Join(dst, "new-asset.txt")); !os.IsNotExist(err) {
+			t.Errorf("new file survived failed reinstall: %v", err)
+		}
+	})
 }
 
 func TestInstallPluginFromRejectsSymlinkTargetBeforeReadingInside(t *testing.T) {

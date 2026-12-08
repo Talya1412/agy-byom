@@ -81,6 +81,13 @@ func isAllowedLoopbackHost(hostHeader string) bool {
 
 func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 	cfg := s.store.Get()
+	s.updateMu.Lock()
+	updateRepo := s.lastUpdateCfg.Repository
+	if updateRepo == "" {
+		updateRepo = cfg.Update.Repository
+	}
+	update := s.updateInfo()
+	s.updateMu.Unlock()
 	providerIDs := make([]string, 0, len(cfg.Providers))
 	type modelBadge struct {
 		Ref           string   `json:"ref"`
@@ -121,20 +128,21 @@ func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 	chatgptPool, _ := s.siwc.PoolConfig()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":         version.Version,
-		"uptimeSec":       int64(time.Since(s.startedAt).Seconds()),
-		"endpoint":        antigravity.EndpointBase(cfg),
-		"configPath":      s.store.Path(),
-		"inFlight":        s.guard.InFlight(),
-		"health":          s.guard.Snapshot(providerIDs),
-		"models":          models,
-		"routing":         cfg.Routing,
-		"guardrails":      cfg.Guardrails,
-		"antigravity":     antigravity.GetSyncStatus(cfg),
-		"chatgptAccounts": chatgptAccounts,
-		"chatgptPool":     chatgptPool,
-		"summary":         s.telemetry.Summary(60),
-		"update":          s.updateInfo(),
+		"version":          version.Version,
+		"uptimeSec":        int64(time.Since(s.startedAt).Seconds()),
+		"endpoint":         antigravity.EndpointBase(cfg),
+		"configPath":       s.store.Path(),
+		"inFlight":         s.guard.InFlight(),
+		"health":           s.guard.Snapshot(providerIDs),
+		"models":           models,
+		"routing":          cfg.Routing,
+		"guardrails":       cfg.Guardrails,
+		"antigravity":      antigravity.GetSyncStatus(cfg),
+		"chatgptAccounts":  chatgptAccounts,
+		"chatgptPool":      chatgptPool,
+		"summary":          s.telemetry.Summary(60),
+		"update":           update,
+		"updateRepository": updateRepo,
 	})
 }
 
@@ -150,9 +158,150 @@ func (s *Server) updateInfo() version.UpdateInfo {
 // The request never blocks the gateway for long: the checker has its own
 // timeout and fails open when GitHub is unreachable.
 func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	data, err := io.ReadAll(io.LimitReader(r.Body, (64<<10)+1))
+	if err != nil || len(data) > 64<<10 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid or oversized request"})
+		return
+	}
+	var request struct {
+		ExpectedRepository string `json:"expectedRepository"`
+	}
+	if len(bytes.TrimSpace(data)) > 0 {
+		if err := json.Unmarshal(data, &request); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid JSON request"})
+			return
+		}
+	}
+	if err := version.ValidateUpdateRepository(request.ExpectedRepository); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	s.updateMu.Lock()
+	current := s.lastUpdateCfg.Repository
+	s.updateMu.Unlock()
+	if updateRepositoryConflict(w, request.ExpectedRepository, current) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	writeJSON(w, http.StatusOK, s.CheckForUpdate(ctx))
+	result := s.CheckForUpdate(ctx)
+	s.updateMu.Lock()
+	current = s.lastUpdateCfg.Repository
+	s.updateMu.Unlock()
+	if updateRepositoryConflict(w, request.ExpectedRepository, current) {
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func updateRepositoryConflict(w http.ResponseWriter, expected, current string) bool {
+	if expected == "" || strings.EqualFold(expected, current) {
+		return false
+	}
+	writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "update repository changed; reload settings and try again", "repository": current})
+	return true
+}
+
+func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
+	path, _, _, resolveErr := s.resolveSelfUpdateTarget()
+	s.updateMu.Lock()
+	settings, origin, repoHint, trackedVer := s.lastUpdateCfg, s.selfUpdateOrigin, s.lastStagedRepo, s.selfUpdateTrackedVersion
+	update := s.updateInfo()
+	var last *version.UpdateResult
+	if s.lastUpdateResult != nil {
+		copy := *s.lastUpdateResult
+		last = &copy
+	}
+	lastError := s.lastUpdateError
+	s.updateMu.Unlock()
+	var staged version.StagedStageStatus
+	if resolveErr == nil {
+		staged = version.InspectStagedUpdate(path, trackedVer, settings.Repository, origin, 0)
+		if staged.Warning == "repo_mismatch" && repoHint != "" && !strings.EqualFold(repoHint, settings.Repository) {
+			staged = version.InspectStagedUpdate(path, trackedVer, repoHint, origin, 0)
+		}
+	}
+	stagedPath, stagedRepo, unverifiedPath := "", "", ""
+	if staged.Valid {
+		stagedPath, stagedRepo = staged.Path, staged.Repository
+	} else if staged.Present {
+		unverifiedPath = staged.Path
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "update": update, "settings": settings, "buildOrigin": origin, "lastResult": last, "lastError": lastError, "staged": staged.Valid, "stagedPath": stagedPath, "stagedVersion": staged.Version, "stagedRepository": stagedRepo, "unverifiedStagedPath": unverifiedPath, "stagedWarning": staged.Warning, "restartRequired": staged.Valid || (last != nil && last.RestartRequired)})
+}
+
+func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
+	data, err := io.ReadAll(io.LimitReader(r.Body, (64<<10)+1))
+	if err != nil || len(data) > 64<<10 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid or oversized request"})
+		return
+	}
+	var request struct {
+		Force              bool   `json:"force"`
+		Repository         string `json:"repository"`
+		ExpectedRepository string `json:"expectedRepository"`
+	}
+	if len(bytes.TrimSpace(data)) > 0 {
+		if err := json.Unmarshal(data, &request); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid JSON request"})
+			return
+		}
+	}
+	for _, repo := range []string{request.Repository, request.ExpectedRepository} {
+		if err := version.ValidateUpdateRepository(repo); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+	}
+	s.updateMu.Lock()
+	cfg, origin, client := s.lastUpdateCfg, s.selfUpdateOrigin, s.selfUpdateClient
+	s.updateMu.Unlock()
+	if updateRepositoryConflict(w, request.ExpectedRepository, cfg.Repository) {
+		return
+	}
+	if request.Repository == "" {
+		request.Repository = cfg.Repository
+	}
+	path, expectedHash, trackedVer, err := s.resolveSelfUpdateTarget()
+	if err == nil && expectedHash == "" {
+		err = errors.New("cannot verify current executable: empty hash")
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	result, err := version.ApplyUpdate(r.Context(), version.UpdateOptions{Repository: request.Repository, ExecutablePath: path, BuildOrigin: origin, HTTPClient: client, AllowSourceReplace: request.Force, CurrentVersion: trackedVer, ExpectedBinarySHA256: expectedHash, OnApplied: s.recordAppliedUpdate})
+	s.updateMu.Lock()
+	s.nextAutoStageSeq++
+	s.lastUpdateResult = &result
+	s.lastUpdateError = ""
+	if err != nil {
+		s.lastUpdateError = err.Error()
+	}
+	if err == nil && strings.EqualFold(request.Repository, s.lastUpdateCfg.Repository) {
+		if result.Applied || result.Staged || result.UpToDate {
+			s.lastCompletedVersion = result.LatestVersion
+			if s.lastFailedVersion == result.LatestVersion {
+				s.lastFailedVersion = ""
+				s.lastFailedAt = time.Time{}
+			}
+		}
+		if s.updateChecker != nil {
+			if currentURL, urlErr := version.ReleaseAPIURLForRepo(s.lastUpdateCfg.Repository); urlErr == nil {
+				s.updateChecker.RecordUpdateForURL(currentURL, version.UpdateInfo{CurrentVersion: result.CurrentVersion, LatestVersion: result.LatestVersion, UpdateAvailable: !result.UpToDate, CheckedAt: time.Now().UTC().Format(time.RFC3339)})
+			}
+		}
+	}
+	s.updateMu.Unlock()
+	if err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, version.ErrInvalidTarget) {
+			status = http.StatusBadRequest
+		}
+		writeJSON(w, status, map[string]any{"ok": false, "error": err.Error(), "result": result})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": result})
 }
 
 func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
@@ -209,7 +358,6 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	s.guard.UpdateConfig(updated.Guardrails)
 	result := map[string]any{"ok": true, "config": updated}
 	if syncRequested {
 		status, syncErr := antigravity.ApplySync(updated)
@@ -224,18 +372,28 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
+	data, err := io.ReadAll(io.LimitReader(r.Body, (2<<20)+1))
+	if err != nil || len(data) > 2<<20 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or oversized config"})
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "config must be a JSON object"})
+		return
+	}
 	var incoming config.Config
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&incoming); err != nil {
+	if err := json.Unmarshal(data, &incoming); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
 		return
 	}
-	updated, err := s.store.UpdateFromAPI(incoming)
+	rawUpdate, present := fields["update"]
+	preserveUpdate := !present || bytes.Equal(bytes.TrimSpace(rawUpdate), []byte("null"))
+	updated, err := s.store.UpdateFromAPIWithOptions(incoming, preserveUpdate)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.guard.UpdateConfig(updated.Guardrails)
-
 	syncParam := strings.TrimSpace(r.URL.Query().Get("sync"))
 	if syncParam == "1" || strings.EqualFold(syncParam, "true") {
 		st, serr := antigravity.ApplySync(updated)
@@ -271,7 +429,8 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 // guard so external writers (CLI config mutators, hand edits) take effect
 // without a restart and without the next Studio Save clobbering them.
 func (s *Server) handleReloadConfig(w http.ResponseWriter, _ *http.Request) {
-	if err := s.store.Load(); err != nil {
+	updated, err := s.store.Reload()
+	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, os.ErrNotExist) {
 			status = http.StatusNotFound
@@ -279,8 +438,6 @@ func (s *Server) handleReloadConfig(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, status, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	updated := s.store.Get()
-	s.guard.UpdateConfig(updated.Guardrails)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"configPath": s.store.Path(),

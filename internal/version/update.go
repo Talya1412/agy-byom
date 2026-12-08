@@ -232,11 +232,14 @@ func CheckLatest(ctx context.Context, client *http.Client, apiURL, currentVersio
 // background. Every accessor is non-blocking with respect to the network:
 // Cached() never performs I/O and Refresh() only issues one request at a time.
 type UpdateChecker struct {
-	mu             sync.RWMutex
-	client         *http.Client
-	apiURL         string
-	currentVersion string
-	ttl            time.Duration
+	mu                sync.RWMutex
+	client            *http.Client
+	apiURL            string
+	currentVersion    string
+	ttl               time.Duration
+	generation        uint64
+	onRefresh         func(UpdateInfo)
+	onRefreshSnapshot func(UpdateCheckerSnapshot)
 
 	info        UpdateInfo
 	fetchedAt   time.Time
@@ -245,6 +248,26 @@ type UpdateChecker struct {
 	refreshDone chan struct{}
 	bgMu        sync.Mutex
 	bgCancel    context.CancelFunc
+}
+
+// UpdateCheckerSnapshot binds cached information to its current endpoint and generation.
+type UpdateCheckerSnapshot struct {
+	APIURL     string
+	Generation uint64
+	Info       UpdateInfo
+	HasResult  bool
+	Fresh      bool
+}
+
+// Snapshot returns the current checker state without performing network I/O.
+func (c *UpdateChecker) Snapshot() UpdateCheckerSnapshot {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	info := c.info
+	if !c.hasResult {
+		info = UpdateInfo{CurrentVersion: c.currentVersion}
+	}
+	return UpdateCheckerSnapshot{APIURL: c.apiURL, Generation: c.generation, Info: info, HasResult: c.hasResult, Fresh: c.isFreshLocked(time.Now())}
 }
 
 // NewUpdateChecker returns a checker for currentVersion using the default
@@ -274,8 +297,67 @@ func NewUpdateCheckerWithConfig(currentVersion, apiURL string, client *http.Clie
 	}
 }
 
+// Configure changes the release endpoint and freshness window without retaining stale results.
+func (c *UpdateChecker) Configure(apiURL string, ttl time.Duration) {
+	if apiURL == "" {
+		apiURL = DefaultReleaseAPIURL
+	}
+	if ttl <= 0 {
+		ttl = DefaultUpdateCacheTTL
+	}
+	c.mu.Lock()
+	if c.apiURL != apiURL {
+		c.apiURL = apiURL
+		c.hasResult = false
+		c.generation++
+	}
+	c.ttl = ttl
+	c.mu.Unlock()
+}
+
+// SetOnRefresh registers a non-blocking notification after a fresh result is cached.
+func (c *UpdateChecker) SetOnRefresh(fn func(UpdateInfo)) {
+	c.mu.Lock()
+	c.onRefresh = fn
+	c.mu.Unlock()
+}
+
+// SetOnRefreshSnapshot registers a notification bound to the endpoint and generation.
+func (c *UpdateChecker) SetOnRefreshSnapshot(fn func(UpdateCheckerSnapshot)) {
+	c.mu.Lock()
+	c.onRefreshSnapshot = fn
+	c.mu.Unlock()
+}
+
+// RecordUpdate records the result of an explicit update without a second network call.
+func (c *UpdateChecker) RecordUpdate(info UpdateInfo) {
+	c.mu.Lock()
+	c.generation++
+	c.info, c.fetchedAt, c.hasResult = info, time.Now(), true
+	c.mu.Unlock()
+}
+
+// RecordUpdateForURL records an explicit update result for the configured endpoint.
+func (c *UpdateChecker) RecordUpdateForURL(apiURL string, info UpdateInfo) bool {
+	if apiURL == "" {
+		apiURL = DefaultReleaseAPIURL
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.apiURL != apiURL {
+		return false
+	}
+	c.generation++
+	c.info, c.fetchedAt, c.hasResult = info, time.Now(), true
+	return true
+}
+
 // TTL returns the cache freshness window.
-func (c *UpdateChecker) TTL() time.Duration { return c.ttl }
+func (c *UpdateChecker) TTL() time.Duration {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.ttl
+}
 
 // Cached returns the last known update information without touching the
 // network. It always reports the current version so callers can render a
@@ -295,14 +377,18 @@ func (c *UpdateChecker) Cached() UpdateInfo {
 func (c *UpdateChecker) Stale() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return !c.isFreshLocked(time.Now())
+}
+
+func (c *UpdateChecker) isFreshLocked(now time.Time) bool {
 	if !c.hasResult {
-		return true
+		return false
 	}
-	age := time.Since(c.fetchedAt)
+	ttl := c.ttl
 	if c.info.Error != "" {
-		return age >= errorRetryTTL
+		ttl = errorRetryTTL
 	}
-	return age >= c.ttl
+	return now.Sub(c.fetchedAt) < ttl
 }
 
 // Refresh performs an on-demand check and returns the fresh result. When a
@@ -319,6 +405,9 @@ func (c *UpdateChecker) Refresh(ctx context.Context) UpdateInfo {
 		c.refreshMu.Unlock()
 		select {
 		case <-done:
+			if c.Stale() {
+				return c.Refresh(ctx)
+			}
 		case <-ctx.Done():
 		}
 		return c.Cached()
@@ -327,18 +416,41 @@ func (c *UpdateChecker) Refresh(ctx context.Context) UpdateInfo {
 	c.refreshDone = done
 	c.refreshMu.Unlock()
 
-	info := CheckLatest(ctx, c.client, c.apiURL, c.currentVersion)
+	c.mu.RLock()
+	apiURL, generation := c.apiURL, c.generation
+	c.mu.RUnlock()
+	info := CheckLatest(ctx, c.client, apiURL, c.currentVersion)
 
 	c.mu.Lock()
-	c.info = info
-	c.fetchedAt = time.Now()
-	c.hasResult = true
+	current := c.generation == generation
+	var callback func(UpdateInfo)
+	var snapshotCallback func(UpdateCheckerSnapshot)
+	var snapshot UpdateCheckerSnapshot
+	if current {
+		c.info = info
+		c.fetchedAt = time.Now()
+		c.hasResult = true
+		callback = c.onRefresh
+		snapshotCallback = c.onRefreshSnapshot
+		snapshot = UpdateCheckerSnapshot{APIURL: c.apiURL, Generation: c.generation, Info: c.info, HasResult: true, Fresh: true}
+	}
 	c.mu.Unlock()
 
 	c.refreshMu.Lock()
 	c.refreshDone = nil
 	c.refreshMu.Unlock()
 	close(done)
+	if !current {
+		return c.Cached()
+	}
+	if info.Error == "" {
+		if callback != nil {
+			go callback(info)
+		}
+		if snapshotCallback != nil {
+			go snapshotCallback(snapshot)
+		}
+	}
 	return info
 }
 
@@ -376,8 +488,11 @@ func (c *UpdateChecker) StartBackground(ctx context.Context) {
 
 	go func() {
 		defer cancel()
+		if loopCtx.Err() != nil {
+			return
+		}
 		c.RefreshIfStale(context.Background())
-		ticker := time.NewTicker(c.ttl)
+		ticker := time.NewTicker(c.TTL())
 		defer ticker.Stop()
 		for {
 			select {

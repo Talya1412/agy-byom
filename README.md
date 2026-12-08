@@ -46,9 +46,9 @@ Section 6 of [Antigravity's Additional Terms](https://antigravity.google/terms/)
 - **Kiro subscription:** browser sign-in or `kiro-cli` / Kiro IDE session reuse, with live credit usage and reset timers in Studio.
 - **Orchestrator + Executor + `/swarm`:** mix BYOM with native models freely; a bounded server-side `ReplayCache` replaces Gemini's `thoughtSignature`, avoiding cross-model `INVALID_THOUGHT_SIGNATURE` 400 errors.
 - **Opt-in subagent routing & extended thinking efforts:** route 9 recognized subagent modes (`Research`, `Browser`, `Self`, `Swarm`, `Image generator`, `Run workflow`, `Teamwork`, `Boost`, `Find skills`) to tailored models/efforts with `BySubagent` stats in Studio, use `max`/`ultra` thinking efforts with provider-aware clamping, and list up to 979 catalog placeholder slots.
-- **5-tab BYOM Studio** (`Models`, `Usage`, `Connect`, `More`, `Advanced`) styled from Antigravity's own theme tokens — instant model toggles, per-provider stats, also in a browser at `/studio`.
+- **5-tab BYOM Studio** (`Models`, `Usage`, `Connect`, `More`, `Advanced`) styled from Antigravity's own theme tokens — instant model toggles, per-provider stats, English/Vietnamese switching, also in a browser at `/studio`.
 - **Local LLMs + read-only MCP + update notifications:** auto-detect Ollama / LM Studio / vLLM / llama.cpp, real tool-call tests (`Test tools`), strictly read-only MCP telemetry and paginated model discovery (`byom_status`, `byom_stats`, `byom_routes`, `byom_models`; no inference delegation), and new-release alerts in Studio, MCP, and CLI.
-- **Model context, compaction & costs:** configure per-model `systemPrompt`, `compactionEffort`, and per-million-token pricing (`inputPerM`, `outputPerM`, `cacheReadPerM`, `cacheCreatePerM`). Compaction stays on your selected primary model with `SkipCache: true` and model/routing effort overrides (preserving `"none"` on official OpenAI Responses, clamping `"none"` → `"low"` on Codex, and disabling thinking on Anthropic/Chat Completions). Context trimming is opt-in (`antigravity.enableContextTrim`, off by default) with automatic fallback to larger models on budget overflow. **Configured Estimated Cost** and **Reference API Equivalent** are separate telemetry estimates, not invoices.
+- **Model context, compaction & costs:** configure per-model `systemPrompt`, `compactionEffort`, and per-million-token pricing (`inputPerM`, `outputPerM`, `cacheReadPerM`, `cacheCreatePerM`). Studio accepts any subset of non-negative prices; blank fields become zero or are omitted, while invalid drafts remain visible and block saving. Compaction stays on your selected primary model with `SkipCache: true` and model/routing effort overrides (preserving `"none"` on official OpenAI Responses, clamping `"none"` → `"low"` on Codex, and disabling thinking on Anthropic/Chat Completions). Context trimming is opt-in (`antigravity.enableContextTrim`, off by default) with automatic fallback to larger models on budget overflow. **Configured Estimated Cost** and **Reference API Equivalent** are separate telemetry estimates, not invoices.
 - **Redacted config transfer & unified presets:** export JSON or base64, then import with `merge` or `replace` across unified presets (`agy-byom presets --json`, including Workers AI non-mutating `{accountId}` templates). Credentials, URL query parameters, and local access-control flags are cleared in exports; existing secrets stay bound only to matching providers at the same origin.
 
 ## Screenshots
@@ -99,11 +99,23 @@ curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | b
 irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
 ```
 
-The installer downloads the latest [release binary](https://github.com/minhdevtry/agy-byom/releases/latest), verifies its SHA-256 checksum against `SHA256SUMS.txt` (aborts on mismatch unless `AGY_BYOM_SKIP_CHECKSUM=1`), registers the background user service (`systemd --user` on Linux, `LaunchAgent` on macOS, Startup on Windows), installs the BYOM Studio plugin, and syncs Antigravity App 2.0, IDE, and CLI. **To update, re-run the same one-liner.** To check without installing: `agy-byom check-update`.
+The installer downloads the latest [release binary](https://github.com/minhdevtry/agy-byom/releases/latest), verifies its SHA-256 checksum against `SHA256SUMS.txt` (aborts on mismatch unless `AGY_BYOM_SKIP_CHECKSUM=1`), registers the background user service (`systemd --user` on Linux, `LaunchAgent` on macOS, Startup on Windows), installs the BYOM Studio plugin, and syncs Antigravity App 2.0, IDE, and CLI. To update, re-run the same one-liner or use the verified updater below. To check without installing: `agy-byom check-update`.
 
 > **macOS:** add `~/.local/bin` to `PATH` once: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`. Service, shell hook, or local TLS issues: [docs/TROUBLESHOOTING_MACOS.md](docs/TROUBLESHOOTING_MACOS.md).
 
 The gateway also checks for updates on its own: BYOM Studio shows a dismissible banner and `byom_status` carries an `update` object (`currentVersion`, `latestVersion`, `updateAvailable`, `releaseUrl`). The check is cached and never blocks startup; `AGY_BYOM_NO_UPDATE_CHECK=1` disables it, and Studio → *Advanced* → **Check for updates** forces one on demand.
+
+### Verified updater
+
+```text
+agy-byom update [--check] [--yes] [--force] [--repo owner/repo] [--config path] [--json]
+```
+
+In Studio → **Advanced** or config, `update.mode` is `notify` (default), `auto-stage`, or `off`; `update.checkIntervalHours` is 1–168 (default 6), and `update.repository` defaults to `minhdevtry/agy-byom`. Agent-assisted updates require user approval before applying an update or changing its mode. Opt-in `auto-stage` applies to release builds: it may replace the binary immediately or stage `<binary>.new` if locked. No process is restarted automatically. `--yes` is required for non-interactive or JSON apply; `--force` permits replacing a source build. Local update settings are omitted from redacted exports and retained on import.
+
+Studio checks a staged file against `.new.meta`, including its SHA-256; never replace the binary with an unverified `.new` file. For a verified stage, first back up the current binary, close the running agy-byom processes, and manually replace it with the verified stage. If the Studio plugin is installed, run the new binary's `agy-byom install-plugin`, then restart Antigravity and agy-byom manually. Likewise, after a CLI, API, or auto-stage binary replacement, refresh any installed Studio plugin using the new binary before manually restarting.
+
+The updater downloads GitHub release assets over HTTPS, strips credentials on cross-host redirects, and checks SHA-256 against `SHA256SUMS.txt` from the same release. This checks integrity, not an independent signature. Protected admin endpoints are `GET /api/v1/update/status`, `POST /api/v1/update/check`, and `POST /api/v1/update/apply`.
 
 ## Connect a provider
 
@@ -115,6 +127,8 @@ The gateway also checks for updates on its own: BYOM Studio shows a dismissible 
    - **Detect local:** scan localhost for running Ollama, LM Studio, vLLM, or llama.cpp servers.
    - **ChatGPT Sign-in:** **+ Add account** (or **Import `~/.codex`**) → **Fetch & add models**; add multiple accounts for automatic rotation.
 2. **Save & Apply** — restart Antigravity only when the panel says on-disk settings changed. Use **Models** for daily toggles and **Usage** for stats and live quotas.
+
+Switch English/Vietnamese with the **EN/VI** header button or **Advanced** → **Language**. The choice is stored in browser `localStorage` (`agy-byom-studio-lang`).
 
 Prefer a browser tab? The same page is served at `http://127.0.0.1:24180/studio` (loopback only).
 
@@ -149,6 +163,7 @@ All commands take the `agy-byom` prefix:
 | `agy [--model ...]` | Isolated `agy` CLI session routed through the gateway |
 | `sync-antigravity [--remove] [--unlock-orchestrator]` | Apply or remove integration across App 2.0, IDE, and CLI |
 | `status` / `doctor [--json]` / `check-update` | Live status, upstream probes, and update check |
+| `update [--check] [--yes] [--force] [--repo owner/repo] [--config path] [--json]` | Check or apply a verified release without automatic restart |
 | `install` / `uninstall [--purge]` / `install-plugin` | Manage the service, integrations, and Studio plugin |
 | `mcp` | Strictly read-only stdio MCP server (`byom_status`, `byom_stats`, `byom_routes`, `byom_models`) |
 

@@ -4,6 +4,10 @@ When the user asks about `agy-byom` gateway health, cache hit rate, latency, act
 
 When automating provider setup or diagnostics via CLI, prefer non-interactive flags (`agy-byom presets --json`, `agy-byom doctor --json`, `agy-byom detect-local --add --sync --json`, `agy-byom add-provider --api-key-env ... --sync --json`, `agy-byom test-tools --provider <id> --json`). Use `--account-id` for providers that require it, such as Workers AI. `export-config` exports redacted JSON or base64; `import-config` accepts merge/replace and optionally `--sync`. Credential values and local access-control flags are cleared in exports; import preserves existing secrets only for matching providers at the same origin. Never echo raw API keys in logs or replies.
 
+The Studio header and Advanced language selector switch EN/VI.
+
+For updates, use `agy-byom update --check --json` to check, and obtain user approval before applying `agy-byom update --yes --json` or changing update mode. `notify` is default; opt-in `auto-stage` can replace or stage the binary, but never restarts processes. A locked binary may produce a `.new` file; Studio checks its `.new.meta` and SHA-256, and an unverified `.new` must never replace the binary. For a verified stage, back up the current binary, close running agy-byom processes, replace it with the stage, run the new binary's `agy-byom install-plugin` if Studio is installed, then restart Antigravity and agy-byom manually. After any CLI, API, or auto-stage binary replacement, refresh an installed Studio plugin using the new binary before manual restart. The same-release SHA-256 checksum checks integrity, not an independent signature; `--force` permits source-build replacement.
+
 When a bug persists, follow the `agy-byom` skill's bug-report playbook (full version: `LLM_GUIDE.md` at the repo root): strictly opt-in, filter out external causes, check for updates, investigate install origin, redact all secrets/personal data, and get explicit user approval on the full draft before filing a `gh` issue or the email fallback.
 
 Do not claim to be a specific model or persona unless explicitly verified from the active session settings.

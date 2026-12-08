@@ -40,6 +40,32 @@ type Server struct {
 	startedAt         time.Time
 	mux               *http.ServeMux
 	updateChecker     *version.UpdateChecker
+	updateMu          sync.Mutex
+	// Lock order: store write lock -> swap lock -> updateMu -> checker lock;
+	// the updater's file locks precede the swap lock.
+	autoStageSwapMu          sync.Mutex
+	cachedSelfUpdateExe      string
+	selfUpdateHash           string
+	selfUpdateTrackedVersion string
+	lastStagedRepo           string
+	autoStageCancel          context.CancelFunc
+	activeAutoStageSeq       uint64
+	nextAutoStageSeq         uint64
+	updatePolicySeq          uint64
+	lastUpdateCfg            config.UpdateConfig
+	updateLoopCtx            context.Context
+	lastUpdateResult         *version.UpdateResult
+	lastUpdateError          string
+	autoStageInFlight        bool
+	lastCompletedVersion     string
+	lastFailedVersion        string
+	lastFailedAt             time.Time
+	failedRetryCooldown      time.Duration
+	nowFunc                  func() time.Time
+	selfUpdateExe            func() (string, error)
+	selfUpdateClient         *http.Client
+	selfUpdateOrigin         string
+	autoStageAllowed         func() bool
 }
 
 func New(store *config.Store, tel *telemetry.Store) *Server {
@@ -48,15 +74,23 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 	if headerTimeout <= 0 {
 		headerTimeout = 120 * time.Second
 	}
+	updateURL, _ := version.ReleaseAPIURLForRepo(cfg.Update.Repository)
 	s := &Server{
-		store:             store,
-		guard:             router.NewGuard(cfg.Guardrails),
-		telemetry:         tel,
-		cloudCode:         newCloudCodeClient(),
-		geminiUpstreamURL: "https://generativelanguage.googleapis.com",
-		startedAt:         time.Now().UTC(),
-		mux:               http.NewServeMux(),
-		updateChecker:     version.NewUpdateChecker(version.Version),
+		store:                    store,
+		guard:                    router.NewGuard(cfg.Guardrails),
+		telemetry:                tel,
+		cloudCode:                newCloudCodeClient(),
+		geminiUpstreamURL:        "https://generativelanguage.googleapis.com",
+		startedAt:                time.Now().UTC(),
+		mux:                      http.NewServeMux(),
+		updateChecker:            version.NewUpdateCheckerWithConfig(version.Version, updateURL, version.NewUpdateHTTPClient(nil), time.Duration(cfg.Update.CheckIntervalHours)*time.Hour),
+		lastUpdateCfg:            cfg.Update,
+		failedRetryCooldown:      30 * time.Minute,
+		nowFunc:                  time.Now,
+		selfUpdateExe:            os.Executable,
+		selfUpdateOrigin:         version.BuildOrigin,
+		selfUpdateTrackedVersion: version.Version,
+		autoStageAllowed:         updateCheckAutoStartEnabled,
 	}
 	s.httpClient = &http.Client{
 		// Timeout=0 so long streaming responses are never killed mid-stream;
@@ -101,8 +135,13 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 		},
 	}
 
+	if !runningUnderTests() {
+		_, _, _, _ = s.resolveSelfUpdateTarget()
+	}
+	s.updateChecker.SetOnRefreshSnapshot(s.afterUpdateCheckSnapshot)
 	store.OnChange(func(next config.Config) {
 		s.guard.UpdateConfig(next.Guardrails)
+		s.configureUpdate(next.Update)
 	})
 
 	accountsPath := auth.DefaultChatGPTAccountsPath(filepath.Dir(store.Path()))
@@ -111,10 +150,10 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 	s.kiroSignIn = auth.NewKiroSignIn()
 
 	s.registerRoutes()
-	if updateCheckAutoStartEnabled() {
+	if updateCheckAutoStartEnabled() && cfg.Update.Mode != "off" {
 		// Warm the update cache in the background so neither startup nor the
 		// overview endpoint ever blocks on GitHub.
-		s.updateChecker.StartBackground(context.Background())
+		s.StartUpdateChecker(context.Background())
 	}
 	return s
 }
@@ -122,27 +161,253 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 // updateCheckAutoStartEnabled reports whether the gateway may start the
 // background update checker on its own. Unit tests never auto-start it:
 // they must not perform real network calls to GitHub.
+func runningUnderTests() bool {
+	return flag.Lookup("test.v") != nil || (len(os.Args) > 0 && (strings.HasSuffix(os.Args[0], ".test") || strings.HasSuffix(os.Args[0], ".test.exe")))
+}
+
 func updateCheckAutoStartEnabled() bool {
-	if version.UpdateCheckDisabled() {
-		return false
-	}
-	if flag.Lookup("test.v") != nil {
-		return false // running under `go test`
-	}
-	if len(os.Args) > 0 && strings.HasSuffix(os.Args[0], ".test") {
-		return false
-	}
-	return true
+	return !version.UpdateCheckDisabled() && !runningUnderTests()
 }
 
 // StartUpdateChecker starts the non-blocking background update refresher.
 // It is a no-op when update checks are disabled via AGY_BYOM_NO_UPDATE_CHECK
 // and safe to call more than once (only the first call starts a goroutine).
 func (s *Server) StartUpdateChecker(ctx context.Context) {
-	if s.updateChecker == nil || version.UpdateCheckDisabled() {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.updateMu.Lock()
+	s.updateLoopCtx = ctx
+	checker, mode := s.updateChecker, s.lastUpdateCfg.Mode
+	s.updateMu.Unlock()
+	if checker == nil || mode == "off" || version.UpdateCheckDisabled() {
 		return
 	}
-	s.updateChecker.StartBackground(ctx)
+	checker.SetOnRefreshSnapshot(s.afterUpdateCheckSnapshot)
+	checker.StartBackground(ctx)
+}
+
+func (s *Server) resolveSelfUpdateTarget() (path, hash, trackedVer string, err error) {
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	if s.cachedSelfUpdateExe == "" {
+		if s.selfUpdateExe == nil {
+			return "", "", "", errors.New("executable path unavailable")
+		}
+		path, err = s.selfUpdateExe()
+		if err != nil {
+			return "", "", "", err
+		}
+		path = strings.TrimSuffix(path, " (deleted)")
+		if path == "" {
+			return "", "", "", errors.New("executable path unavailable")
+		}
+		s.cachedSelfUpdateExe = path
+	}
+	if s.selfUpdateHash == "" {
+		hash, err = version.FileSHA256(s.cachedSelfUpdateExe)
+		if err != nil {
+			return "", "", "", fmt.Errorf("cannot verify current executable: %w", err)
+		}
+		if hash == "" {
+			return "", "", "", errors.New("cannot verify current executable: empty hash")
+		}
+		s.selfUpdateHash = hash
+	}
+	return s.cachedSelfUpdateExe, s.selfUpdateHash, s.selfUpdateTrackedVersion, nil
+}
+
+func (s *Server) recordAppliedUpdate(result version.UpdateResult) {
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	if result.Applied {
+		if result.BinarySHA256 != "" {
+			s.selfUpdateHash = result.BinarySHA256
+		}
+		if result.LatestVersion != "" {
+			s.selfUpdateTrackedVersion = result.LatestVersion
+		}
+		s.lastStagedRepo = ""
+	} else if result.Staged {
+		s.lastStagedRepo = result.Repository
+	}
+}
+
+func (s *Server) configureUpdate(next config.UpdateConfig) {
+	s.updateMu.Lock()
+	previous := s.lastUpdateCfg
+	disabled := version.UpdateCheckDisabled()
+	if previous == next && !disabled {
+		s.updateMu.Unlock()
+		return
+	}
+	s.lastUpdateCfg = next
+	invalidate := next.Mode != "auto-stage" || previous.Repository != next.Repository || disabled
+	var cancel context.CancelFunc
+	if invalidate {
+		s.updatePolicySeq++
+		cancel, s.autoStageCancel = s.autoStageCancel, nil
+		s.activeAutoStageSeq = 0
+		s.autoStageInFlight = false
+	}
+	if previous.Repository != next.Repository {
+		s.lastCompletedVersion = ""
+		s.lastFailedVersion = ""
+		s.lastFailedAt = time.Time{}
+	}
+	checker, ctx := s.updateChecker, s.updateLoopCtx
+	apiURL, apiErr := version.ReleaseAPIURLForRepo(next.Repository)
+	var snap version.UpdateCheckerSnapshot
+	if checker != nil && apiErr == nil {
+		checker.Configure(apiURL, time.Duration(next.CheckIntervalHours)*time.Hour)
+		snap = checker.Snapshot()
+	}
+	launchImmediate := next.Mode == "auto-stage" && !disabled && apiErr == nil && checker != nil && !s.autoStageInFlight && s.selfUpdateOrigin == "release" && s.autoStageAllowed != nil && s.autoStageAllowed() && snap.HasResult && snap.Fresh && snap.Info.Error == "" && snap.Info.UpdateAvailable && snap.APIURL == apiURL && snap.Info.LatestVersion != s.lastCompletedVersion
+	s.updateMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if invalidate {
+		s.autoStageSwapMu.Lock()
+		s.autoStageSwapMu.Unlock()
+	}
+	if checker == nil {
+		return
+	}
+	if apiErr != nil || next.Mode == "off" || disabled {
+		checker.StopBackground()
+		return
+	}
+	if ctx != nil {
+		s.StartUpdateChecker(ctx)
+	} else if updateCheckAutoStartEnabled() {
+		s.StartUpdateChecker(context.Background())
+	}
+	if launchImmediate {
+		go s.afterUpdateCheckSnapshot(snap)
+	}
+}
+
+// afterUpdateCheck permits synthetic checks in tests without a checker snapshot.
+func (s *Server) afterUpdateCheck(info version.UpdateInfo) {
+	s.runAutoStage(info, nil)
+}
+
+func (s *Server) afterUpdateCheckSnapshot(snap version.UpdateCheckerSnapshot) {
+	if snap.Info.Error == "" {
+		s.runAutoStage(snap.Info, &snap)
+	}
+}
+
+func (s *Server) runAutoStage(info version.UpdateInfo, snap *version.UpdateCheckerSnapshot) {
+	s.updateMu.Lock()
+	cfg := s.lastUpdateCfg
+	if snap != nil {
+		expectedURL, err := version.ReleaseAPIURLForRepo(cfg.Repository)
+		if err != nil || s.updateChecker == nil || snap.APIURL != expectedURL {
+			s.updateMu.Unlock()
+			return
+		}
+		cur := s.updateChecker.Snapshot()
+		if cur.APIURL != expectedURL || cur.Generation != snap.Generation || !cur.HasResult {
+			s.updateMu.Unlock()
+			return
+		}
+	}
+	nowFn := s.nowFunc
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+	cooldown := s.failedRetryCooldown
+	if cooldown <= 0 {
+		cooldown = 30 * time.Minute
+	}
+	inFailureCooldown := info.LatestVersion != "" && info.LatestVersion == s.lastFailedVersion && !s.lastFailedAt.IsZero() && !now.Before(s.lastFailedAt) && now.Before(s.lastFailedAt.Add(cooldown))
+	if cfg.Mode != "auto-stage" || version.UpdateCheckDisabled() || s.selfUpdateOrigin != "release" || s.autoStageAllowed == nil || !s.autoStageAllowed() || !info.UpdateAvailable || info.LatestVersion == "" || s.autoStageInFlight || info.LatestVersion == s.lastCompletedVersion || inFailureCooldown {
+		s.updateMu.Unlock()
+		return
+	}
+	s.autoStageInFlight = true
+	s.nextAutoStageSeq++
+	seq, policySeq := s.nextAutoStageSeq, s.updatePolicySeq
+	s.activeAutoStageSeq = seq
+	parent := s.updateLoopCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 120*time.Second)
+	s.autoStageCancel = cancel
+	client, origin := s.selfUpdateClient, s.selfUpdateOrigin
+	s.updateMu.Unlock()
+	path, expectedHash, trackedVer, err := s.resolveSelfUpdateTarget()
+	if err == nil && expectedHash == "" {
+		err = errors.New("cannot verify current executable: empty hash")
+	}
+	var result version.UpdateResult
+	if err == nil {
+		beforeSwap := func(ctx context.Context) (func(), error) {
+			s.autoStageSwapMu.Lock()
+			s.updateMu.Lock()
+			valid := ctx.Err() == nil && s.activeAutoStageSeq == seq && s.nextAutoStageSeq == seq && s.updatePolicySeq == policySeq && s.lastUpdateCfg.Mode == "auto-stage" && s.lastUpdateCfg.Repository == cfg.Repository && !version.UpdateCheckDisabled() && s.autoStageAllowed != nil && s.autoStageAllowed()
+			s.updateMu.Unlock()
+			if !valid {
+				s.autoStageSwapMu.Unlock()
+				return nil, context.Canceled
+			}
+			return s.autoStageSwapMu.Unlock, nil
+		}
+		result, err = version.ApplyUpdate(ctx, version.UpdateOptions{Repository: cfg.Repository, ExecutablePath: path, BuildOrigin: origin, HTTPClient: client, BeforeSwap: beforeSwap, Auto: true, CurrentVersion: trackedVer, ExpectedBinarySHA256: expectedHash, OnApplied: s.recordAppliedUpdate})
+	}
+	cancel()
+	finishedAt := nowFn()
+	s.updateMu.Lock()
+	stillCurrent := s.nextAutoStageSeq == seq
+	if s.activeAutoStageSeq != seq {
+		if stillCurrent && s.activeAutoStageSeq == 0 && s.lastUpdateCfg.Repository == cfg.Repository && err == nil && (result.Applied || result.Staged) {
+			s.lastUpdateResult = &result
+			s.lastUpdateError = ""
+			s.lastCompletedVersion = result.LatestVersion
+			if s.lastCompletedVersion == "" {
+				s.lastCompletedVersion = info.LatestVersion
+			}
+			if s.lastFailedVersion == info.LatestVersion || s.lastFailedVersion == s.lastCompletedVersion {
+				s.lastFailedVersion = ""
+				s.lastFailedAt = time.Time{}
+			}
+		}
+		s.updateMu.Unlock()
+		return
+	}
+	s.activeAutoStageSeq = 0
+	s.autoStageCancel = nil
+	s.autoStageInFlight = false
+	if !stillCurrent {
+		s.updateMu.Unlock()
+		return
+	}
+	s.lastUpdateResult = &result
+	s.lastUpdateError = ""
+	if err != nil {
+		s.lastUpdateError = err.Error()
+	}
+	if s.lastUpdateCfg.Repository == cfg.Repository {
+		if err != nil {
+			s.lastFailedVersion = info.LatestVersion
+			s.lastFailedAt = finishedAt
+		} else if result.Applied || result.Staged || result.UpToDate {
+			completed := result.LatestVersion
+			if completed == "" {
+				completed = info.LatestVersion
+			}
+			s.lastCompletedVersion = completed
+			if s.lastFailedVersion == info.LatestVersion || s.lastFailedVersion == completed {
+				s.lastFailedVersion = ""
+				s.lastFailedAt = time.Time{}
+			}
+		}
+	}
+	s.updateMu.Unlock()
 }
 
 // UpdateChecker exposes the update checker so callers (CLI, tests) can read
@@ -198,6 +463,8 @@ func (s *Server) registerRoutes() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "presets": config.ProviderPresets()})
 	})))
 	s.mux.HandleFunc("/api/v1/update/check", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleUpdateCheck)))
+	s.mux.HandleFunc("/api/v1/update/status", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleUpdateStatus)))
+	s.mux.HandleFunc("/api/v1/update/apply", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleUpdateApply)))
 	s.mux.HandleFunc("/api/v1/config", s.protectAdminAPI(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:

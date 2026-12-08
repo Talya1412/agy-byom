@@ -33,7 +33,7 @@ When shell access is available, all common setup and diagnostics tasks run clean
 
 ## 3. UI Control Planes
 
-- **BYOM Studio Sidecar** inside Antigravity (App 2.0 / IDE, right pane) — tabs `Models`, `Usage`, `Connect`, `More`, `Advanced`. Model toggles save and apply immediately; `Connect` adds providers, ChatGPT/Kiro sign-in, and local-runtime detection. Model settings include system prompt, `compactionEffort`, `preserveReasoning` (opt-in), and per-million-token pricing (`inputPerM`, `outputPerM`, `cacheReadPerM`, `cacheCreatePerM`); `Advanced` offers redacted transfer and opt-in context-trim (`enableContextTrim`, off by default).
+- **BYOM Studio Sidecar** inside Antigravity (App 2.0 / IDE, right pane) — tabs `Models`, `Usage`, `Connect`, `More`, `Advanced`. Model toggles save and apply immediately; `Connect` adds providers, ChatGPT/Kiro sign-in, and local-runtime detection. Model settings include system prompt, `compactionEffort`, `preserveReasoning` (opt-in), and per-million-token pricing (`inputPerM`, `outputPerM`, `cacheReadPerM`, `cacheCreatePerM`); any subset of non-negative prices is accepted, blank fields become zero or are omitted, and invalid drafts remain visible and block saving. `Advanced` offers redacted transfer, update settings, and opt-in context-trim (`enableContextTrim`, off by default). Switch EN/VI in the header or `Advanced` → `Language`; the choice persists in browser `localStorage`.
 - **Usage accounting** — **Configured Estimated Cost** and **Reference API Equivalent** are separate telemetry estimates, not invoices. Missing pricing does not mean actual cost is zero.
 - **Compaction & Thinking** — compaction stays on your selected primary model with `SkipCache: true` and configurable `compactionEffort`; official `api.anthropic.com` / Claude strips unsigned thinking blocks while compatible non-Claude backends keep them, and GPT-6.2 Codex (`gpt-6.2-astra` / `gpt-6.2-sol`) puts system instructions in a cacheable leading `developer` message.
 - **Browser Studio** — the same page at `http://127.0.0.1:24180/studio` (loopback only), for users who prefer a tab.
@@ -41,10 +41,13 @@ When shell access is available, all common setup and diagnostics tasks run clean
 ## 4. Update Awareness
 
 - `byom_status` carries an `update` object (`currentVersion`, `latestVersion`, `updateAvailable`, `releaseUrl`) whenever the gateway knows about a newer release.
-- When `updateAvailable` is true, tell the user the version jump and offer the one-line update:
+- When `updateAvailable` is true, tell the user the version jump and offer the one-line update, obtaining user approval before applying it:
   - macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash`
   - Windows: `irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex`
 - `agy-byom check-update` forces an on-demand check; `AGY_BYOM_NO_UPDATE_CHECK=1` turns the check off entirely.
+- Use `agy-byom update [--check] [--yes] [--force] [--repo owner/repo] [--config path] [--json]`; obtain user approval before applying. `--yes` is required for non-interactive/JSON apply, and `--force` permits replacing a source build.
+- Studio → `Advanced` or config controls `update.mode` (`notify` by default, `auto-stage`, `off`), `update.checkIntervalHours` (1–168, default 6), and `update.repository` (default `minhdevtry/agy-byom`). Obtain user approval before changing update mode. Opt-in `auto-stage` is for release builds and may replace the binary or stage `<binary>.new` when locked; processes are never restarted automatically. Studio checks the stage's `.new.meta` and SHA-256; never replace a binary with an unverified `.new`. For a verified stage, back up the current binary, close running agy-byom processes, replace it with the verified stage, run the new binary's `agy-byom install-plugin` if Studio is installed, and then restart Antigravity and agy-byom manually. After CLI, API, or auto-stage binary replacement, refresh any installed Studio plugin with the new binary before manual restart. Redacted exports omit local update settings, which remain unchanged on import.
+- The HTTPS release download strips credentials on cross-host redirects and verifies SHA-256 against `SHA256SUMS.txt` from the same release: an integrity check, not an independent signature. Protected endpoints: `GET /api/v1/update/status`, `POST /api/v1/update/check`, `POST /api/v1/update/apply`.
 
 ## 5. Troubleshooting & Filing a Bug Report
 

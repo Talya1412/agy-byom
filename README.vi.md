@@ -46,9 +46,9 @@ Mục 6 trong [Điều khoản bổ sung của Antigravity](https://antigravity.
 - **Kiro subscription:** đăng nhập qua trình duyệt hoặc dùng lại phiên `kiro-cli` / Kiro IDE, kèm mức dùng credit trực tiếp và thời điểm reset trong Studio.
 - **Orchestrator + Executor + `/swarm`:** pha trộn tự do BYOM với model gốc; `ReplayCache` phía server có giới hạn thay cho `thoughtSignature` của Gemini, tránh lỗi HTTP 400 `INVALID_THOUGHT_SIGNATURE` khi đổi model.
 - **Định tuyến subagent tùy chọn & mức thinking mở rộng:** gán model/effort riêng cho 9 chế độ subagent (`Research`, `Browser`, `Self`, `Swarm`, `Image generator`, `Run workflow`, `Teamwork`, `Boost`, `Find skills`) kèm thống kê `BySubagent` trong Studio, hỗ trợ effort `max`/`ultra` có tự clamp theo từng provider, và mở rộng lên 979 slot placeholder trong catalog.
-- **BYOM Studio 5 tab** (`Models`, `Usage`, `Connect`, `More`, `Advanced`) lấy style từ chính theme token của Antigravity — bật/tắt model tức thì, số liệu theo provider, và cả trên trình duyệt tại `/studio`.
+- **BYOM Studio 5 tab** (`Models`, `Usage`, `Connect`, `More`, `Advanced`) lấy style từ chính theme token của Antigravity — bật/tắt model tức thì, số liệu theo provider, chuyển tiếng Anh/Việt và cả trên trình duyệt tại `/studio`.
 - **LLM cục bộ + MCP chỉ đọc + thông báo cập nhật:** tự phát hiện Ollama / LM Studio / vLLM / llama.cpp, kiểm tra gọi tool thật (`Test tools`), telemetry & liệt kê model MCP hoàn toàn chỉ đọc (`byom_status`, `byom_stats`, `byom_routes`, `byom_models`), và báo bản phát hành mới trong Studio, MCP và CLI.
-- **Ngữ cảnh, compaction & chi phí model:** cấu hình `systemPrompt`, `compactionEffort` và bảng giá theo triệu token (`inputPerM`, `outputPerM`, `cacheReadPerM`, `cacheCreatePerM`). Request compaction giữ nguyên model chính đang chọn với `SkipCache: true` và áp dụng effort riêng (giữ `"none"` trên OpenAI Responses chính thức, clamp `"none"` → `"low"` trên Codex, tắt trên Anthropic/Chat Completions). Cắt ngữ cảnh (`antigravity.enableContextTrim`) mặc định tắt (opt-in) và tự fallback sang model lớn hơn khi vượt ngân sách. **Configured Estimated Cost** và **Reference API Equivalent** là hai ước tính độc lập, không phải hóa đơn.
+- **Ngữ cảnh, compaction & chi phí model:** cấu hình `systemPrompt`, `compactionEffort` và bảng giá theo triệu token (`inputPerM`, `outputPerM`, `cacheReadPerM`, `cacheCreatePerM`). Studio cho phép nhập bất kỳ tập con nào trong bốn giá không âm; ô trống được tính là 0 hoặc bỏ qua, còn bản nháp không hợp lệ vẫn hiển thị và chặn lưu. Request compaction giữ nguyên model chính đang chọn với `SkipCache: true` và áp dụng effort riêng (giữ `"none"` trên OpenAI Responses chính thức, clamp `"none"` → `"low"` trên Codex, tắt trên Anthropic/Chat Completions). Cắt ngữ cảnh (`antigravity.enableContextTrim`) mặc định tắt (opt-in) và tự fallback sang model lớn hơn khi vượt ngân sách. **Configured Estimated Cost** và **Reference API Equivalent** là hai ước tính độc lập, không phải hóa đơn.
 - **Chuyển cấu hình đã ẩn bí mật & preset thống nhất:** xuất JSON hoặc base64 rồi nhập lại theo chế độ `merge` hoặc `replace` cùng bộ preset thống nhất (`agy-byom presets --json`, bao gồm Workers AI với mẫu `{accountId}` không ghi đè URL gốc). File xuất xóa sạch bí mật, query URL và cờ bảo mật cục bộ; bí mật cũ chỉ được giữ cho provider khớp cùng origin.
 
 ## Hình ảnh thực tế
@@ -99,11 +99,23 @@ curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | b
 irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
 ```
 
-Trình cài đặt tải [binary release mới nhất](https://github.com/minhdevtry/agy-byom/releases/latest), đối chiếu mã băm SHA-256 với `SHA256SUMS.txt` (dừng lại khi lệch trừ khi đặt `AGY_BYOM_SKIP_CHECKSUM=1`), đăng ký dịch vụ nền chạy thuộc user (`systemd --user` trên Linux, `LaunchAgent` trên macOS, Startup trên Windows), cài plugin BYOM Studio và đồng bộ Antigravity App 2.0, IDE cùng CLI. **Để cập nhật, chạy lại đúng câu lệnh một dòng đó.** Kiểm tra mà không cần cài: `agy-byom check-update`.
+Trình cài đặt tải [binary release mới nhất](https://github.com/minhdevtry/agy-byom/releases/latest), đối chiếu mã băm SHA-256 với `SHA256SUMS.txt` (dừng lại khi lệch trừ khi đặt `AGY_BYOM_SKIP_CHECKSUM=1`), đăng ký dịch vụ nền chạy thuộc user (`systemd --user` trên Linux, `LaunchAgent` trên macOS, Startup trên Windows), cài plugin BYOM Studio và đồng bộ Antigravity App 2.0, IDE cùng CLI. Để cập nhật, chạy lại câu lệnh một dòng đó hoặc dùng trình cập nhật có xác minh bên dưới. Kiểm tra mà không cần cài: `agy-byom check-update`.
 
 > **macOS:** thêm `~/.local/bin` vào `PATH` một lần: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`. Lỗi dịch vụ, shell hook hoặc TLS cục bộ: [docs/TROUBLESHOOTING_MACOS.md](docs/TROUBLESHOOTING_MACOS.md).
 
 Gateway cũng tự kiểm tra cập nhật: BYOM Studio hiển thị banner có thể đóng và `byom_status` mang theo object `update` (`currentVersion`, `latestVersion`, `updateAvailable`, `releaseUrl`). Kết quả được cache và không bao giờ chặn khởi động; `AGY_BYOM_NO_UPDATE_CHECK=1` tắt hẳn việc kiểm tra, còn Studio → *Advanced* → **Check for updates** ép kiểm tra theo yêu cầu.
+
+### Cập nhật có xác minh
+
+```text
+agy-byom update [--check] [--yes] [--force] [--repo owner/repo] [--config path] [--json]
+```
+
+Trong Studio → **Advanced** hoặc cấu hình, `update.mode` có `notify` (mặc định), `auto-stage` hoặc `off`; `update.checkIntervalHours` từ 1–168 (mặc định 6), `update.repository` mặc định `minhdevtry/agy-byom`. Khi agent hỗ trợ, cần người dùng đồng ý trước khi áp dụng cập nhật hoặc đổi chế độ. `auto-stage` phải được chủ động bật và áp dụng cho bản release: có thể thay binary ngay hoặc tạo `<binary>.new` nếu file bị khóa. Không tiến trình nào tự khởi động lại. Khi áp dụng không tương tác hoặc dùng `--json`, cần `--yes`; `--force` cho phép thay binary tự build từ source. Thiết lập cập nhật cục bộ không có trong bản xuất đã ẩn bí mật và được giữ lại khi nhập.
+
+Studio đối chiếu tệp chờ với `.new.meta`, bao gồm mã băm SHA-256; tuyệt đối không thay binary bằng tệp `.new` chưa xác minh. Với tệp chờ đã xác minh, trước hết sao lưu binary hiện tại, đóng các tiến trình agy-byom đang chạy rồi tự thay binary bằng tệp đó. Nếu đã cài plugin Studio, dùng binary mới chạy `agy-byom install-plugin`, sau đó tự khởi động lại Antigravity và agy-byom. Tương tự, sau khi CLI, API hoặc auto-stage đã thay binary, hãy cập nhật plugin Studio đã cài bằng binary mới trước khi tự khởi động lại.
+
+Trình cập nhật tải asset GitHub qua HTTPS, bỏ credential khi chuyển hướng sang host khác và kiểm tra SHA-256 với `SHA256SUMS.txt` từ cùng release. Đây là kiểm tra toàn vẹn, không phải chữ ký độc lập. API quản trị được bảo vệ gồm `GET /api/v1/update/status`, `POST /api/v1/update/check` và `POST /api/v1/update/apply`.
 
 ## Kết nối provider
 
@@ -115,6 +127,8 @@ Gateway cũng tự kiểm tra cập nhật: BYOM Studio hiển thị banner có 
    - **Detect local:** quét localhost tìm các server Ollama, LM Studio, vLLM hoặc llama.cpp đang chạy.
    - **ChatGPT Sign-in:** **+ Add account** (hoặc **Import `~/.codex`**) → **Fetch & add models**; thêm nhiều tài khoản để xoay vòng tự động.
 2. **Save & Apply** — chỉ khởi động lại Antigravity khi panel báo thiết lập trên đĩa đã thay đổi. Dùng **Models** để bật/tắt hằng ngày và **Usage** để xem số liệu cùng quota trực tiếp.
+
+Đổi tiếng Anh/Việt bằng nút **EN/VI** trên thanh đầu hoặc **Advanced** → **Language**. Lựa chọn được lưu trong `localStorage` của trình duyệt (`agy-byom-studio-lang`).
 
 Thích dùng tab trình duyệt? Cùng trang đó được phục vụ tại `http://127.0.0.1:24180/studio` (chỉ loopback).
 
@@ -149,6 +163,7 @@ Mọi lệnh đều có tiền tố `agy-byom`:
 | `agy [--model ...]` | Phiên `agy` CLI tách biệt, định tuyến qua gateway |
 | `sync-antigravity [--remove] [--unlock-orchestrator]` | Áp dụng hoặc gỡ tích hợp trên App 2.0, IDE và CLI |
 | `status` / `doctor [--json]` / `check-update` | Trạng thái chạy, probe upstream và kiểm tra cập nhật |
+| `update [--check] [--yes] [--force] [--repo owner/repo] [--config path] [--json]` | Kiểm tra hoặc áp dụng release đã xác minh, không tự khởi động lại |
 | `install` / `uninstall [--purge]` / `install-plugin` | Quản lý dịch vụ, tích hợp và plugin Studio |
 | `mcp` | MCP server stdio hoàn toàn chỉ đọc (`byom_status`, `byom_stats`, `byom_routes`, `byom_models`) |
 

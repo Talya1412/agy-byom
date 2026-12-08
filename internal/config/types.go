@@ -19,7 +19,14 @@ type Config struct {
 	Routing       RoutingConfig     `json:"routing"`
 	Guardrails    GuardrailConfig   `json:"guardrails"`
 	Antigravity   AntigravityConfig `json:"antigravity"`
+	Update        UpdateConfig      `json:"update"`
 	UpdatedAt     time.Time         `json:"updatedAt,omitempty"`
+}
+
+type UpdateConfig struct {
+	Mode               string `json:"mode"`
+	CheckIntervalHours int    `json:"checkIntervalHours"`
+	Repository         string `json:"repository"`
 }
 
 type ServerConfig struct {
@@ -242,6 +249,7 @@ func DefaultConfig() Config {
 			BreakerCooldownSec:   30,
 			MaxRetries:           1,
 		},
+		Update: UpdateConfig{Mode: "notify", CheckIntervalHours: 6, Repository: "minhdevtry/agy-byom"},
 		Antigravity: AntigravityConfig{
 			ExposeTierAliases: false,
 			ModelPrefix:       "",
