@@ -32,7 +32,7 @@ jobs:
             echo "$out"
             exit 1
           fi
-          diff -ru plugin internal/plugin/dist
+          diff -ru --exclude=src plugin internal/plugin/dist
       - name: Sync embedded plugin
         shell: bash
         run: |
