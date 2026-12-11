@@ -240,17 +240,18 @@ type gwAffinityEntry struct {
 
 // GeminiWebManager manages persisted Gemini Web accounts, HTTP sessions, and multi-account pooling.
 type GeminiWebManager struct {
-	path         string
-	mu           sync.Mutex
-	sessionsMu   sync.Mutex
-	sessions     map[string]*GeminiWebSession
-	poolMu       sync.Mutex
-	poolState    map[string]*accountPoolState
-	convAffinity map[string]gwAffinityEntry
-	useSeq       atomic.Uint64
-	storeLockMu  sync.Mutex
-	lockDepth    int
-	lockRelease  func()
+	path               string
+	mu                 sync.Mutex
+	sessionsMu         sync.Mutex
+	sessions           map[string]*GeminiWebSession
+	poolMu             sync.Mutex
+	poolState          map[string]*accountPoolState
+	convAffinity       map[string]gwAffinityEntry
+	useSeq             atomic.Uint64
+	storeLockMu        sync.Mutex
+	lockDepth          int
+	lockRelease        func()
+	lastFFAutoReloadAt time.Time
 
 	now       func() time.Time
 	transport http.RoundTripper // test seam
@@ -846,29 +847,57 @@ func (m *GeminiWebManager) AcquireSessionForKey(ctx context.Context, sessionKey 
 	}
 
 	var lastErr error
-	for _, acc := range ordered {
-		sess, err := m.ensureSession(ctx, acc)
-		if err != nil {
-			lastErr = err
-			m.MarkFailure(acc.ID, http.StatusUnauthorized, err.Error())
-			continue
-		}
-		if sessionKey != "" {
-			m.poolMu.Lock()
-			if len(m.convAffinity) > 512 {
-				for k, v := range m.convAffinity {
-					if now.After(v.expiresAt) {
-						delete(m.convAffinity, k)
+	retriedFirefox := false
+	for attempt := 0; attempt < 2; attempt++ {
+		firefoxExpired := false
+		for _, acc := range ordered {
+			sess, err := m.ensureSession(ctx, acc)
+			if err != nil {
+				lastErr = err
+				if acc.Source == "firefox" && isGeminiWebCookieExpiredErr(err) {
+					firefoxExpired = true
+				}
+				m.MarkFailure(acc.ID, http.StatusUnauthorized, err.Error())
+				continue
+			}
+			if sessionKey != "" {
+				m.poolMu.Lock()
+				if len(m.convAffinity) > 512 {
+					for k, v := range m.convAffinity {
+						if now.After(v.expiresAt) {
+							delete(m.convAffinity, k)
+						}
+					}
+					if len(m.convAffinity) > 512 {
+						clear(m.convAffinity)
 					}
 				}
-				if len(m.convAffinity) > 512 {
-					clear(m.convAffinity)
+				m.convAffinity[sessionKey] = gwAffinityEntry{accountID: sess.AccountID, expiresAt: now.Add(geminiWebAffinityTTL)}
+				m.poolMu.Unlock()
+			}
+			return sess, nil
+		}
+		if firefoxExpired && !retriedFirefox && m.tryAutoReloadFirefox(ctx) {
+			retriedFirefox = true
+			m.mu.Lock()
+			reloaded, rerr := m.loadLocked()
+			m.mu.Unlock()
+			if rerr == nil {
+				var refreshedCands []GeminiWebAccount
+				for _, a := range reloaded.Accounts {
+					if a.Disabled || tried[a.ID] || a.Status == "tos_pending" || a.Status == "blocked" {
+						continue
+					}
+					refreshedCands = append(refreshedCands, a)
+				}
+				if len(refreshedCands) > 0 {
+					m.ResetCooldowns()
+					ordered = m.orderCandidates(refreshedCands, reloaded.Pool, m.now().UnixMilli())
+					continue
 				}
 			}
-			m.convAffinity[sessionKey] = gwAffinityEntry{accountID: sess.AccountID, expiresAt: now.Add(geminiWebAffinityTTL)}
-			m.poolMu.Unlock()
 		}
-		return sess, nil
+		break
 	}
 	if lastErr != nil {
 		return nil, lastErr
@@ -1168,26 +1197,88 @@ func (m *GeminiWebManager) persistJarCookies(ctx context.Context, accountID stri
 	if err != nil {
 		return
 	}
+	var targetPSID string
+	for _, a := range data.Accounts {
+		if a.ID == accountID {
+			for _, c := range a.Cookies {
+				if c.Name == "__Secure-1PSID" && c.Value != "" {
+					targetPSID = c.Value
+					break
+				}
+			}
+			break
+		}
+	}
+
 	changed := false
+	var touchedSiblingIDs []string
 	for i := range data.Accounts {
-		if data.Accounts[i].ID != accountID {
+		isTarget := data.Accounts[i].ID == accountID
+		isSibling := false
+		if !isTarget && targetPSID != "" {
+			for _, c := range data.Accounts[i].Cookies {
+				if c.Name == "__Secure-1PSID" && c.Value == targetPSID {
+					isSibling = true
+					break
+				}
+			}
+		}
+		if !isTarget && !isSibling {
 			continue
 		}
+		acctChanged := false
 		for j := range data.Accounts[i].Cookies {
 			c := &data.Accounts[i].Cookies[j]
+			if isSibling && c.Name != "__Secure-1PSIDTS" && c.Name != "__Secure-3PSIDTS" && c.Name != "__Secure-1PSIDCC" && c.Name != "__Secure-3PSIDCC" && c.Name != "SIDCC" {
+				continue
+			}
 			if nv, ok := updates[c.Name]; ok && nv != "" && nv != c.Value {
 				c.Value = nv
+				acctChanged = true
 				changed = true
 			}
 		}
-		if changed {
+		if acctChanged {
 			data.Accounts[i].UpdatedAt = m.now().UTC()
+			if isSibling {
+				touchedSiblingIDs = append(touchedSiblingIDs, data.Accounts[i].ID)
+			}
 		}
-		break
 	}
 	if changed {
 		_ = m.saveLocked(data)
+		if len(touchedSiblingIDs) > 0 {
+			m.sessionsMu.Lock()
+			for _, sid := range touchedSiblingIDs {
+				delete(m.sessions, sid)
+			}
+			m.sessionsMu.Unlock()
+		}
 	}
+}
+
+func isGeminiWebCookieExpiredErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "snlm0e") || strings.Contains(low, "servicelogin") || strings.Contains(low, "expired") || strings.Contains(low, "unauthorized")
+}
+
+func (m *GeminiWebManager) tryAutoReloadFirefox(ctx context.Context) bool {
+	now := m.now()
+	m.poolMu.Lock()
+	if !m.lastFFAutoReloadAt.IsZero() && now.Sub(m.lastFFAutoReloadAt) < 20*time.Second {
+		m.poolMu.Unlock()
+		return false
+	}
+	m.lastFFAutoReloadAt = now
+	m.poolMu.Unlock()
+
+	if _, err := m.ImportFirefoxCookies(ctx, ""); err != nil {
+		return false
+	}
+	return true
 }
 
 func (m *GeminiWebManager) probeAccount(ctx context.Context, acc *GeminiWebAccount) {

@@ -52,6 +52,11 @@ func TestParseGeminiWebToolCallsAndWindowsBackslash(t *testing.T) {
 	if cleaned != "Checking file now." {
 		t.Fatalf("unexpected cleaned text: %q", cleaned)
 	}
+	fenced := "Let me check that.\n```json\n{\"name\":\"read_file\",\"arguments\":{\"Path\":\"a.go\"}}\n```"
+	fClean, fCalls := ParseGeminiWebToolCalls(fenced)
+	if len(fCalls) != 1 || fCalls[0].Name != "read_file" || fClean != "Let me check that." {
+		t.Fatalf("fenced JSON tool call failed: clean=%q calls=%+v", fClean, fCalls)
+	}
 }
 
 func TestGeminiWebStreamToAnthropicSSEAndToolUse(t *testing.T) {
@@ -164,6 +169,12 @@ func TestGeminiWebPreparedPrefixAndRefusal(t *testing.T) {
 
 	if !IsGeminiWebRefusal("I'm unable to help with that.") || IsGeminiWebRefusal("OK") {
 		t.Fatal("IsGeminiWebRefusal classification mismatch")
+	}
+	if !IsGeminiWebToolAccessRefusal("Tôi không có quyền truy cập trực tiếp vào hệ thống tệp") || !IsGeminiWebToolAccessRefusal("I don't have access to your local filesystem.") {
+		t.Fatal("IsGeminiWebToolAccessRefusal did not detect local-access denial")
+	}
+	if IsGeminiWebToolAccessRefusal("The constant MagicPort is 24999 in app.go.") {
+		t.Fatal("IsGeminiWebToolAccessRefusal false positive on valid answer")
 	}
 }
 

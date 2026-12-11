@@ -75,12 +75,17 @@ type GeminiWebPreparedRequest struct {
 	InputTokens         int
 }
 
+// GeminiWebErrToolRefusal is returned before committing output when the model
+// ignores available tools and responds with a "no local filesystem access" refusal.
+const GeminiWebErrToolRefusal = 4090
+
 // GeminiWebStreamMeta captures stateful continuation metadata and normalized output
 // so subsequent turns can reuse cached conversation prefixes cleanly.
 type GeminiWebStreamMeta struct {
-	Metadata      []any
-	AssistantText string
-	ToolCalls     []gwToolCall
+	RejectToolRefusal bool
+	Metadata          []any
+	AssistantText     string
+	ToolCalls         []gwToolCall
 }
 
 // GeminiWebStreamChunk is one parsed delta emitted by Gemini Web StreamGenerate.
@@ -232,9 +237,9 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 			if len(gReq.ToolConfig.FunctionCallingConfig.AllowedFunctionNames) > 0 {
 				allowed = " Allowed tool(s): " + strings.Join(gReq.ToolConfig.FunctionCallingConfig.AllowedFunctionNames, ", ") + "."
 			}
-			reminder = "[Instructions Reminder]\nYou MUST call a tool using <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> with every required field right now." + allowed
+			reminder = "[Instructions Reminder]\nYou MUST call a tool now using <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> with valid JSON and every required field (do NOT say you lack local access — the host runtime executes it for you)." + allowed
 		} else {
-			reminder = "[Instructions Reminder]\nIf you need to call a tool, output ONLY <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> (with every required field). Otherwise answer normally."
+			reminder = "[Instructions Reminder]\nIf the user's request involves inspecting files, running commands, searching, or using any listed tool, DO NOT say you lack access to the local filesystem or IDE — the host orchestrator intercepts and executes <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> on the user's machine and returns `Tool result (...)` next turn. Output ONLY <tool_call>...</tool_call> (with every required field), otherwise answer in plain prose."
 		}
 		sections = append(sections, reminder)
 	}
@@ -302,7 +307,7 @@ func buildGeminiWebToolPrompt(tools []GeminiFunctionDeclaration) string {
 	gwToolPromptMu.RUnlock()
 
 	var sb strings.Builder
-	sb.WriteString("[Available Tools]\nYou have access to the following tools. To invoke a tool, emit `<tool_call>{\"name\":\"<tool_name>\",\"arguments\":{...}}</tool_call>` with valid JSON matching the schema and every required parameter (escape Windows backslashes as `\\\\`). Wait for the tool result before continuing.\n\n")
+	sb.WriteString("[Available Tools — Host JSON Action Format]\nYou are generating structured JSON actions for an external desktop client runner. You do not access local files yourself—whenever a task asks to inspect/edit/search/run something, simply output `<tool_call>{\"name\":\"<tool_name>\",\"arguments\":{...}}</tool_call>` so the external client receives the JSON action, executes it locally, and feeds back `Tool result (...)` next turn. Escape Windows backslashes as `\\\\`.\n\n")
 	for _, fn := range tools {
 		compacted := compactJSONSchemaMap(fn.EffectiveParameters())
 		sb.WriteString("- ")
@@ -642,6 +647,8 @@ func GeminiWebStreamToAnthropicSSEWithMeta(
 		accumText       strings.Builder
 		sentText        strings.Builder
 		pendingTextTail strings.Builder
+		bufferedThought strings.Builder
+		gateReleased    = !(hasTools && meta != nil && meta.RejectToolRefusal)
 	)
 
 	msgID := fmt.Sprintf("msg_gw_%d", time.Now().UnixNano())
@@ -775,7 +782,9 @@ func GeminiWebStreamToAnthropicSSEWithMeta(
 				lastText = nextText
 
 				if thDelta != "" {
-					if err := emitThought(thDelta); err != nil {
+					if !gateReleased {
+						bufferedThought.WriteString(thDelta)
+					} else if err := emitThought(thDelta); err != nil {
 						return err
 					}
 				}
@@ -787,12 +796,26 @@ func GeminiWebStreamToAnthropicSSEWithMeta(
 						}
 					} else {
 						pendingTextTail.WriteString(txDelta)
-						safe, hold := splitSafeToolPrefix(pendingTextTail.String())
-						pendingTextTail.Reset()
-						pendingTextTail.WriteString(hold)
-						if safe != "" {
-							if err := emitTextChunk(safe); err != nil {
-								return err
+						if !gateReleased {
+							curAccum := accumText.String()
+							if strings.Contains(curAccum, "<tool_call") || strings.Contains(curAccum, `{"name"`) || (len(curAccum) >= 260 && !IsGeminiWebToolAccessRefusal(curAccum)) {
+								gateReleased = true
+								if bufferedThought.Len() > 0 {
+									if err := emitThought(bufferedThought.String()); err != nil {
+										return err
+									}
+									bufferedThought.Reset()
+								}
+							}
+						}
+						if gateReleased {
+							safe, hold := splitSafeToolPrefix(pendingTextTail.String())
+							pendingTextTail.Reset()
+							pendingTextTail.WriteString(hold)
+							if safe != "" {
+								if err := emitTextChunk(safe); err != nil {
+									return err
+								}
 							}
 						}
 					}
@@ -827,6 +850,15 @@ func GeminiWebStreamToAnthropicSSEWithMeta(
 	if meta != nil {
 		meta.AssistantText = cleanAssistantText
 		meta.ToolCalls = parsedCalls
+	}
+	if hasTools && len(parsedCalls) == 0 && meta != nil && meta.RejectToolRefusal && IsGeminiWebToolAccessRefusal(cleanAssistantText) {
+		return &GeminiWebUpstreamError{StatusCode: http.StatusConflict, ErrorCode: GeminiWebErrToolRefusal, Message: "model claimed lack of local tool access instead of emitting tool_call"}
+	}
+	if !gateReleased && bufferedThought.Len() > 0 {
+		if err := emitThought(bufferedThought.String()); err != nil {
+			return err
+		}
+		bufferedThought.Reset()
 	}
 	if cleanTail != "" {
 		if err := emitTextChunk(cleanTail); err != nil {
@@ -1009,6 +1041,9 @@ func GeminiWebStreamToAnthropicWithMeta(
 		meta.AssistantText = cleanText
 		meta.ToolCalls = parsedCalls
 	}
+	if hasTools && len(parsedCalls) == 0 && meta != nil && meta.RejectToolRefusal && IsGeminiWebToolAccessRefusal(cleanText) {
+		return nil, &GeminiWebUpstreamError{StatusCode: http.StatusConflict, ErrorCode: GeminiWebErrToolRefusal, Message: "model claimed lack of local tool access instead of emitting tool_call"}
+	}
 
 	return &AnthropicResponse{
 		ID:         fmt.Sprintf("msg_gw_%d", time.Now().UnixNano()),
@@ -1101,12 +1136,19 @@ func ParseGeminiWebToolCalls(text string) (string, []gwToolCall) {
 		return cleaned, calls
 	}
 
-	// Fallback: trailing bare JSON tool object `{"name":"...","arguments":{...}}`.
+	// Fallback: trailing bare or markdown-fenced JSON tool object `{"name":"...","arguments":{...}}`.
 	trimmed := strings.TrimSpace(text)
-	if strings.HasSuffix(trimmed, "}") {
-		if idx := strings.LastIndex(trimmed, `{"name"`); idx >= 0 {
-			if parsed := parseManyToolJSON(trimmed[idx:]); len(parsed) > 0 {
-				return strings.TrimSpace(trimmed[:idx]), parsed
+	fenceCleaned := trimmed
+	if strings.HasSuffix(fenceCleaned, "```") {
+		fenceCleaned = strings.TrimSpace(strings.TrimSuffix(fenceCleaned, "```"))
+	}
+	if strings.HasSuffix(fenceCleaned, "}") {
+		if idx := strings.LastIndex(fenceCleaned, `{"name"`); idx >= 0 {
+			if parsed := parseManyToolJSON(fenceCleaned[idx:]); len(parsed) > 0 {
+				prefix := strings.TrimSpace(fenceCleaned[:idx])
+				prefix = strings.TrimSpace(strings.TrimSuffix(prefix, "```json"))
+				prefix = strings.TrimSpace(strings.TrimSuffix(prefix, "```"))
+				return prefix, parsed
 			}
 		}
 	}
@@ -1325,6 +1367,46 @@ func IsGeminiWebRefusal(text string) bool {
 		"unable to assist with that",
 		"not supported on this model",
 		"this experiment is not available",
+		"seem to be encountering an error",
+		"encountered an error doing what you asked",
+		"tôi chỉ là một mô hình ngôn ngữ",
+		"nằm ngoài khả năng tôi được lập trình",
+		"không thể trợ giúp",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsGeminiWebToolAccessRefusal detects responses where Gemini Web falsely claims it cannot
+// access local files/IDE tools instead of emitting a host-bridged <tool_call>.
+func IsGeminiWebToolAccessRefusal(text string) bool {
+	head := strings.TrimSpace(text)
+	if head == "" {
+		return false
+	}
+	if len(head) > 360 {
+		head = head[:360]
+	}
+	lower := strings.ToLower(head)
+	for _, phrase := range []string{
+		"i don't have access to your local",
+		"i do not have access to your local",
+		"i don't have access to local",
+		"i do not have access to local",
+		"i don't have direct access to",
+		"i do not have direct access to",
+		"don't have access to the `",
+		"do not have access to the `",
+		"cannot access your local",
+		"can't access your local",
+		"unable to access your local",
+		"tôi không có quyền truy cập",
+		"không thể truy cập trực tiếp",
+		"không có quyền truy cập trực tiếp",
+		"công cụ đọc file cục bộ",
 	} {
 		if strings.Contains(lower, phrase) {
 			return true

@@ -79,6 +79,7 @@ func (s *Server) executeGeminiWebTarget(
 
 		refreshedModelsForSess := false
 		disablePrefixCache := false
+		toolNudged := false
 
 	retrySameSess:
 		for localTry := 0; localTry < 3; localTry++ {
@@ -97,6 +98,9 @@ func (s *Server) executeGeminiWebTarget(
 					attsToSend = prep.LastTurnAttachments
 					metaToSend = entry.Metadata
 				}
+			}
+			if toolNudged {
+				promptToSend += "\n\n[FORMAT CORRECTION — STRUCTURED JSON ACTION REQUIRED]\nDo NOT apologize or say you cannot access local files—you are NOT accessing them yourself; you are only emitting a structured JSON action object for the user's client application. Output ONLY `<tool_call>{\"name\":\"<tool_name>\",\"arguments\":{...}}</tool_call>` right now."
 			}
 
 			reqFiles, upErr := protocol.UploadGeminiWebAttachments(ctx, sess, attsToSend)
@@ -137,7 +141,9 @@ func (s *Server) executeGeminiWebTarget(
 				break retrySameSess
 			}
 
-			var streamMeta protocol.GeminiWebStreamMeta
+			streamMeta := protocol.GeminiWebStreamMeta{
+				RejectToolRefusal: prep.HasTools && !toolNudged,
+			}
 			if !isStream {
 				aResp, parseErr := protocol.GeminiWebStreamToAnthropicWithMeta(ctx, res.Body, target.Model.ID, thinkingEnabled, prep.HasTools, inTok, &streamMeta)
 				_ = res.Body.Close()
@@ -145,6 +151,10 @@ func (s *Server) executeGeminiWebTarget(
 					if usedPrefixCache {
 						protocol.DeleteGeminiWebPrefix(sess.AccountID, gwModel.ModelID, prep.PrefixKey)
 						disablePrefixCache = true
+						continue retrySameSess
+					}
+					if !toolNudged && isGeminiWebToolRefusalErr(parseErr) {
+						toolNudged = true
 						continue retrySameSess
 					}
 					if !refreshedModelsForSess && isGeminiWebStaleModelErr(parseErr) {
@@ -239,6 +249,10 @@ func (s *Server) executeGeminiWebTarget(
 				if usedPrefixCache {
 					protocol.DeleteGeminiWebPrefix(sess.AccountID, gwModel.ModelID, prep.PrefixKey)
 					disablePrefixCache = true
+					continue retrySameSess
+				}
+				if !toolNudged && isGeminiWebToolRefusalErr(serr) {
+					toolNudged = true
 					continue retrySameSess
 				}
 				if !refreshedModelsForSess && isGeminiWebStaleModelErr(serr) {
@@ -370,6 +384,11 @@ func (s *Server) executeGeminiWebTarget(
 func isGeminiWebStaleModelErr(err error) bool {
 	var ue *protocol.GeminiWebUpstreamError
 	return errors.As(err, &ue) && (ue.ErrorCode == 1050 || ue.ErrorCode == 1052)
+}
+
+func isGeminiWebToolRefusalErr(err error) bool {
+	var ue *protocol.GeminiWebUpstreamError
+	return errors.As(err, &ue) && ue.ErrorCode == protocol.GeminiWebErrToolRefusal
 }
 
 func extractGeminiResponseText(gResp *protocol.GeminiResponse) string {

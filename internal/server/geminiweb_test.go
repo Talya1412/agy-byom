@@ -228,6 +228,13 @@ func TestGeminiWebPrefixCache1050RetryAndSyncCheck(t *testing.T) {
 			if strings.Contains(lastPrompt, "ping_check") {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(makeFrame(`<tool_call>{"name":"ping_check","arguments":{"message":"ok"}}</tool_call>`, ""))), Header: make(http.Header), Request: r}, nil
 			}
+			// Simulate initial local-access refusal when tools exist, then tool call on nudge retry!
+			if strings.Contains(lastPrompt, "[Available Tools") && !strings.Contains(lastPrompt, "FORMAT CORRECTION") && strings.Contains(lastPrompt, "tool_nudge_test") {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(makeFrame("Tôi không có quyền truy cập trực tiếp vào hệ thống tệp trên máy bạn.", ""))), Header: make(http.Header), Request: r}, nil
+			}
+			if strings.Contains(lastPrompt, "FORMAT CORRECTION") && strings.Contains(lastPrompt, "tool_nudge_test") {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(makeFrame(`<tool_call>{"name":"read_file","arguments":{"Path":"tool_nudge_test.go"}}</tool_call>`, ""))), Header: make(http.Header), Request: r}, nil
+			}
 			// Chat probe test
 			if strings.Contains(lastPrompt, "Reply with exactly: OK") {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(makeFrame("OK", ""))), Header: make(http.Header), Request: r}, nil
@@ -344,6 +351,16 @@ func TestGeminiWebPrefixCache1050RetryAndSyncCheck(t *testing.T) {
 	srv.Handler().ServeHTTP(chkRec, chkReq)
 	if chkRec.Code != http.StatusOK || !strings.Contains(chkRec.Body.String(), `"status":"working"`) {
 		t.Fatalf("check-models failed (%d): %s", chkRec.Code, chkRec.Body.String())
+	}
+
+	// 7. Refusal of local filesystem in SSE mode triggers pre-commit nudge retry and emits functionCall cleanly!
+	nudgeReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:24180/v1beta/models/gemini-pro:streamGenerateContent?alt=sse",
+		strings.NewReader(`{"tools":[{"functionDeclarations":[{"name":"read_file","parameters":{"type":"object","properties":{"Path":{"type":"string"}}}}]}],"contents":[{"role":"user","parts":[{"text":"Read tool_nudge_test.go"}]}]}`))
+	nudgeReq.Header.Set("Content-Type", "application/json")
+	nudgeRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(nudgeRec, nudgeReq)
+	if nudgeRec.Code != http.StatusOK || !strings.Contains(nudgeRec.Body.String(), `"functionCall"`) || strings.Contains(nudgeRec.Body.String(), "quyền truy cập") {
+		t.Fatalf("expected SSE nudge retry to suppress refusal and emit functionCall, got (%d): %s", nudgeRec.Code, nudgeRec.Body.String())
 	}
 }
 
