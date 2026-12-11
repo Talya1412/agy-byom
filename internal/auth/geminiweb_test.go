@@ -2,9 +2,11 @@ package auth
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -142,6 +144,161 @@ func TestGeminiWebMultiAccountExpansionTOSAndPool(t *testing.T) {
 	}
 	if s1.AuthUser == 2 || s2.AuthUser == 2 {
 		t.Fatal("tos_pending account u=2 must never be selected")
+	}
+}
+
+func TestGeminiWebRotateCookiesAndUsage(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "gemini_web_accounts.json")
+	mgr := NewGeminiWebManager(storePath)
+
+	mgr.SetTransport(rtFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.Contains(r.URL.Host, "accounts.google.com") && strings.Contains(r.URL.Path, "ListAccounts"):
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(")]}'\n" + `["gaia.l.a.r",[["gaia.l.a",1,"U0","u0@gmail.com","",0,0,0,null,1]]]`)), Header: make(http.Header), Request: r}, nil
+		case strings.Contains(r.URL.Host, "accounts.google.com") && strings.Contains(r.URL.Path, "RotateCookies"):
+			hdr := make(http.Header)
+			hdr.Add("Set-Cookie", "__Secure-1PSIDTS=ROTATED_NEW_TS; Domain=.google.com; Path=/; Secure; HttpOnly")
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`["1","ROTATED_NEW_TS"]`)), Header: hdr, Request: r}, nil
+		case strings.Contains(r.URL.Host, "gemini.google.com") && strings.HasSuffix(r.URL.Path, "/app"):
+			html := `<script>"SNlM0e":"AT_ROT","cfb2h":"boq","FdrFJe":"111","TuX5cc":"en","qKIAYe":"feeds/x"</script>`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(html)), Header: make(http.Header), Request: r}, nil
+		case strings.Contains(r.URL.Host, "gemini.google.com") && strings.Contains(r.URL.Path, "batchexecute"):
+			rpc := r.URL.Query().Get("rpcids")
+			var inner []any
+			if rpc == "jSf9Qc" {
+				// [tierId=2(PRO), [[remaining=2300, usageLevel=0.12, type=1(5h), [[1800000000]]], [remaining=45000, usageLevel=0.05, type=2(weekly), [[1800500000]]]]]
+				inner = []any{2, []any{
+					[]any{2300, 0.12, 1, []any{[]any{1800000000}}},
+					[]any{45000, 0.05, 2, []any{[]any{1800500000}}},
+				}}
+			} else {
+				arr := make([]any, 18)
+				arr[14] = 1000
+				arr[15] = []any{[]any{"56fdd199312815e2", "Auto", "Desc", nil, nil, nil, nil, nil, nil, 1}}
+				arr[16] = []any{8}
+				arr[17] = []any{19}
+				inner = arr
+			}
+			innerBytes, _ := json.Marshal(inner)
+			outerBytes, _ := json.Marshal([]any{[]any{"wrb.fr", rpc, string(innerBytes)}})
+			payload := ")]}'\n" + itoa(len(utf16.Encode([]rune("\n"+string(outerBytes))))) + "\n" + string(outerBytes)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload)), Header: make(http.Header), Request: r}, nil
+		}
+		return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header), Request: r}, nil
+	}))
+
+	sums, err := mgr.ImportCookies(context.Background(), []byte(`[
+		{"name":"__Secure-1PSID","value":"S1","domain":".google.com"},
+		{"name":"__Secure-1PSIDTS","value":"OLD_TS","domain":".google.com"}
+	]`), "json", "Test", true)
+	if err != nil || len(sums) != 1 {
+		t.Fatalf("ImportCookies: err=%v len=%d", err, len(sums))
+	}
+	if sums[0].Usage5h == nil || sums[0].Usage5h.RemainingPct != 88 {
+		t.Fatalf("expected Usage5h remainingPct=88, got %+v", sums[0].Usage5h)
+	}
+	sess, err := mgr.AcquireSession(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("AcquireSession: %v", err)
+	}
+	if err := mgr.RotateSessionCookies(context.Background(), sess, true); err != nil {
+		t.Fatalf("RotateSessionCookies: %v", err)
+	}
+	rawDisk, err := os.ReadFile(storePath)
+	if err != nil || !strings.Contains(string(rawDisk), "ROTATED_NEW_TS") {
+		t.Fatalf("expected rotated __Secure-1PSIDTS persisted to store; disk=%s err=%v", string(rawDisk), err)
+	}
+}
+
+func TestPureGoSQLiteReaderWithWAL(t *testing.T) {
+	// Build a minimal valid 2-page (4096B each) SQLite3 database + WAL overriding page 2.
+	const ps = 4096
+	db := make([]byte, ps*2)
+	copy(db[:16], "SQLite format 3\x00")
+	binary.BigEndian.PutUint16(db[16:18], ps)
+
+	encodeVarint := func(v uint64) []byte {
+		var tmp [9]byte
+		i := 8
+		tmp[i] = byte(v & 0x7f)
+		v >>= 7
+		for v > 0 && i > 0 {
+			i--
+			tmp[i] = byte((v & 0x7f) | 0x80)
+			v >>= 7
+		}
+		return tmp[i:]
+	}
+	encodeRecord := func(fields ...any) []byte {
+		var hdr []byte
+		var body []byte
+		for _, f := range fields {
+			switch x := f.(type) {
+			case string:
+				hdr = append(hdr, encodeVarint(uint64(len(x)*2+13))...)
+				body = append(body, []byte(x)...)
+			case int64:
+				hdr = append(hdr, 1) // 8-bit signed int
+				body = append(body, byte(int8(x)))
+			}
+		}
+		hl := len(hdr) + 1
+		if hl >= 128 {
+			hl++
+		}
+		out := append(encodeVarint(uint64(hl)), hdr...)
+		return append(out, body...)
+	}
+	writeLeafPage := func(pg []byte, hdrOff int, rec []byte) {
+		pg[hdrOff] = 0x0D
+		binary.BigEndian.PutUint16(pg[hdrOff+3:hdrOff+5], 1)
+		cell := append(encodeVarint(uint64(len(rec))), encodeVarint(1)...)
+		cell = append(cell, rec...)
+		cellOff := ps - len(cell)
+		copy(pg[cellOff:], cell)
+		binary.BigEndian.PutUint16(pg[hdrOff+5:hdrOff+7], uint16(cellOff))
+		binary.BigEndian.PutUint16(pg[hdrOff+8:hdrOff+10], uint16(cellOff))
+	}
+
+	schemaRec := encodeRecord("table", "moz_cookies", "moz_cookies", int64(2),
+		"CREATE TABLE moz_cookies (name TEXT, value TEXT, host TEXT, path TEXT, expiry INTEGER, isSecure INTEGER, isHttpOnly INTEGER)")
+	writeLeafPage(db[:ps], 100, schemaRec)
+
+	baseRow := encodeRecord("__Secure-1PSID", "FROM_DB", ".google.com", "/", int64(99), int64(1), int64(1))
+	writeLeafPage(db[ps:2*ps], 0, baseRow)
+
+	// Build a WAL overriding page 2 with a newer cookie value.
+	walPage2 := make([]byte, ps)
+	walRow := encodeRecord("__Secure-1PSID", "FROM_WAL", ".google.com", "/", int64(99), int64(1), int64(1))
+	writeLeafPage(walPage2, 0, walRow)
+
+	wal := make([]byte, 32+24+ps)
+	binary.BigEndian.PutUint32(wal[0:4], 0x377f0682)
+	binary.BigEndian.PutUint32(wal[8:12], ps)
+	binary.BigEndian.PutUint32(wal[16:20], 111)
+	binary.BigEndian.PutUint32(wal[20:24], 222)
+	binary.BigEndian.PutUint32(wal[32:36], 2)   // pgNo=2
+	binary.BigEndian.PutUint32(wal[36:40], 2)   // commit=2
+	binary.BigEndian.PutUint32(wal[40:44], 111) // salt1
+	binary.BigEndian.PutUint32(wal[44:48], 222) // salt2
+	copy(wal[56:], walPage2)
+
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "cookies.sqlite")
+	walFile := filepath.Join(dir, "cookies.sqlite-wal")
+	if err := os.WriteFile(dbFile, db, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(walFile, wal, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cookies, err := readFirefoxGoogleCookiesPureGo(dbFile, walFile)
+	if err != nil {
+		t.Fatalf("readFirefoxGoogleCookiesPureGo failed: %v", err)
+	}
+	if len(cookies) != 1 || cookies[0].Value != "FROM_WAL" {
+		t.Fatalf("expected WAL value FROM_WAL, got %+v", cookies)
 	}
 }
 

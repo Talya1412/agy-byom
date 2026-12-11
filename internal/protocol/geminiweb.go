@@ -159,7 +159,16 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 	}
 
 	if len(tools) > 0 {
-		sections = append(sections, "[Instructions Reminder]\nIf you need to call a tool, output ONLY <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> (with every required field). Otherwise answer normally.")
+		forceTool := gReq.ToolConfig != nil && gReq.ToolConfig.FunctionCallingConfig != nil && strings.EqualFold(gReq.ToolConfig.FunctionCallingConfig.Mode, "ANY")
+		if forceTool {
+			allowed := ""
+			if len(gReq.ToolConfig.FunctionCallingConfig.AllowedFunctionNames) > 0 {
+				allowed = " Allowed tool(s): " + strings.Join(gReq.ToolConfig.FunctionCallingConfig.AllowedFunctionNames, ", ") + "."
+			}
+			sections = append(sections, "[Instructions Reminder]\nYou MUST call a tool using <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> with every required field right now."+allowed)
+		} else {
+			sections = append(sections, "[Instructions Reminder]\nIf you need to call a tool, output ONLY <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> (with every required field). Otherwise answer normally.")
+		}
 	}
 
 	prompt := compactOldToolSections(strings.Join(sections, "\n\n"))
@@ -600,6 +609,9 @@ func GeminiWebStreamToAnthropicSSE(
 		}
 	}
 
+	if fullText == "" && lastThought == "" {
+		return &GeminiWebUpstreamError{StatusCode: http.StatusBadGateway, Message: "empty stream from Gemini Web"}
+	}
 	if err := ensureStart(); err != nil {
 		return err
 	}
@@ -801,6 +813,21 @@ func gwTextDelta(newRaw, lastClean string, isFinal bool) (string, string) {
 	}
 	if strings.HasPrefix(newClean, lastClean) {
 		return newClean[len(lastClean):], newClean
+	}
+	if lastClean == "" {
+		return newClean, newClean
+	}
+	// When Google alters temporary markdown escapes mid-stream (e.g. dropping a backslash),
+	// locate the trailing anchor of lastClean inside newClean so already-streamed prose is not duplicated.
+	tail := lastClean
+	if len(tail) > 96 {
+		tail = tail[len(tail)-96:]
+	}
+	for anchorLen := min(len(tail), 48); anchorLen >= 6; anchorLen-- {
+		anchor := tail[len(tail)-anchorLen:]
+		if idx := strings.LastIndex(newClean, anchor); idx >= 0 {
+			return newClean[idx+anchorLen:], newClean
+		}
 	}
 	return newClean, newClean
 }

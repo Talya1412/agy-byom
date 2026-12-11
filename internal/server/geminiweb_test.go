@@ -54,8 +54,11 @@ func TestGeminiWebServerImportStreamAndFailover(t *testing.T) {
 		case strings.Contains(r.URL.Host, "gemini.google.com") && strings.Contains(r.URL.Path, "StreamGenerate"):
 			n := genCalls.Add(1)
 			if n == 1 {
-				// First account hits rate limit before stream commit -> must failover cleanly to second account!
-				return &http.Response{StatusCode: 429, Body: io.NopCloser(strings.NewReader("rate limited")), Header: make(http.Header), Request: r}, nil
+				// First account returns RPC quota error 1037 inside HTTP 200 frame -> pre-commit failover must switch to account 2 cleanly!
+				errFrame := []any{nil, nil, nil, nil, nil, []any{nil, nil, []any{[]any{nil, []any{1037}}}}}
+				outer, _ := json.Marshal([]any{errFrame})
+				payload := ")]}'\n" + itoaSrv(len(utf16.Encode([]rune("\n"+string(outer))))) + "\n" + string(outer)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload)), Header: make(http.Header), Request: r}, nil
 			}
 			inner, _ := json.Marshal([]any{
 				nil, []any{"c1", "r1"}, nil, nil,

@@ -119,6 +119,14 @@ func readFirefoxGoogleCookiesJSON(ctx context.Context, dbPath string) ([]byte, e
 		}
 	}
 	tmpDB := filepath.Join(tmpDir, "cookies.sqlite")
+	tmpWAL := filepath.Join(tmpDir, "cookies.sqlite-wal")
+
+	// Try zero-dependency pure-Go SQLite + WAL reader first.
+	if cookies, err := readFirefoxGoogleCookiesPureGo(tmpDB, tmpWAL); err == nil && len(cookies) > 0 {
+		if raw, merr := json.Marshal(cookies); merr == nil {
+			return raw, nil
+		}
+	}
 
 	rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

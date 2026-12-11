@@ -34,6 +34,8 @@ const (
 	geminiWebRotateInterval  = 10 * time.Minute
 	geminiWebDefaultUserUA   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
 	geminiWebGetUserStatusID = "otAQ7b"
+	geminiWebGetUsageInfoID  = "jSf9Qc"
+	geminiWebRotateURL       = "https://accounts.google.com/RotateCookies"
 )
 
 var (
@@ -86,44 +88,59 @@ func (m GeminiWebModel) HeaderValue(extendedThinking bool, headerSessionID strin
 	return fmt.Sprintf(`%s,%s, null,null,%d,%d,%s]`, prefix, tail, m.ModelNumber, thinkFlag, string(sessJSON))
 }
 
+// GeminiWebUsageWindow describes one compute-usage window returned by jSf9Qc (5h / weekly).
+type GeminiWebUsageWindow struct {
+	RemainingCredits *float64 `json:"remainingCredits,omitempty"`
+	UsageLevel       float64  `json:"usageLevel"`
+	UsagePct         int      `json:"usagePct"`
+	RemainingPct     int      `json:"remainingPct"`
+	ResetAt          int64    `json:"resetAt,omitempty"` // unix ms
+}
+
 // GeminiWebAccount is the stored credential + metadata record on disk (0600).
 type GeminiWebAccount struct {
-	ID          string            `json:"id"`
-	Label       string            `json:"label"`
-	AuthUser    int               `json:"authUser"`
-	EmailMasked string            `json:"emailMasked,omitempty"`
-	Tier        string            `json:"tier,omitempty"`   // PRO, PLUS, FREE
-	Status      string            `json:"status"`           // ready, tos_pending, expired, blocked, checking
-	TosURL      string            `json:"tosUrl,omitempty"` // Non-empty when Status == "tos_pending"
-	Detail      string            `json:"detail,omitempty"`
-	Source      string            `json:"source"` // firefox | json
-	Disabled    bool              `json:"disabled,omitempty"`
-	Priority    int               `json:"priority,omitempty"`
-	Cookies     []GeminiWebCookie `json:"cookies"`
-	Models      []GeminiWebModel  `json:"models,omitempty"`
-	AddedAt     int64             `json:"addedAt,omitempty"`
-	UpdatedAt   time.Time         `json:"updatedAt,omitempty"`
+	ID             string                `json:"id"`
+	Label          string                `json:"label"`
+	AuthUser       int                   `json:"authUser"`
+	EmailMasked    string                `json:"emailMasked,omitempty"`
+	Tier           string                `json:"tier,omitempty"`   // ULTRA, PRO, PLUS, FREE
+	Status         string                `json:"status"`           // ready, tos_pending, expired, blocked, checking
+	TosURL         string                `json:"tosUrl,omitempty"` // Non-empty when Status == "tos_pending"
+	Detail         string                `json:"detail,omitempty"`
+	Source         string                `json:"source"` // firefox | json
+	Disabled       bool                  `json:"disabled,omitempty"`
+	Priority       int                   `json:"priority,omitempty"`
+	Cookies        []GeminiWebCookie     `json:"cookies"`
+	Models         []GeminiWebModel      `json:"models,omitempty"`
+	Usage5h        *GeminiWebUsageWindow `json:"usage5h,omitempty"`
+	UsageWeekly    *GeminiWebUsageWindow `json:"usageWeekly,omitempty"`
+	UsageUpdatedAt int64                 `json:"usageUpdatedAt,omitempty"`
+	AddedAt        int64                 `json:"addedAt,omitempty"`
+	UpdatedAt      time.Time             `json:"updatedAt,omitempty"`
 }
 
 // GeminiWebAccountSummary is the secret-free public view returned by API/CLI/Studio UI.
 type GeminiWebAccountSummary struct {
-	ID            string           `json:"id"`
-	Label         string           `json:"label"`
-	AuthUser      int              `json:"authUser"`
-	EmailMasked   string           `json:"emailMasked,omitempty"`
-	Tier          string           `json:"tier,omitempty"`
-	Status        string           `json:"status"`
-	TosURL        string           `json:"tosUrl,omitempty"`
-	Detail        string           `json:"detail,omitempty"`
-	Source        string           `json:"source"`
-	Disabled      bool             `json:"disabled"`
-	Priority      int              `json:"priority"`
-	Models        []GeminiWebModel `json:"models,omitempty"`
-	CooldownUntil int64            `json:"cooldownUntil,omitempty"`
-	BackoffLevel  int              `json:"backoffLevel,omitempty"`
-	LastError     string           `json:"lastError,omitempty"`
-	RequestCount  int64            `json:"requestCount"`
-	ErrorCount    int64            `json:"errorCount"`
+	ID             string                `json:"id"`
+	Label          string                `json:"label"`
+	AuthUser       int                   `json:"authUser"`
+	EmailMasked    string                `json:"emailMasked,omitempty"`
+	Tier           string                `json:"tier,omitempty"`
+	Status         string                `json:"status"`
+	TosURL         string                `json:"tosUrl,omitempty"`
+	Detail         string                `json:"detail,omitempty"`
+	Source         string                `json:"source"`
+	Disabled       bool                  `json:"disabled"`
+	Priority       int                   `json:"priority"`
+	Models         []GeminiWebModel      `json:"models,omitempty"`
+	Usage5h        *GeminiWebUsageWindow `json:"usage5h,omitempty"`
+	UsageWeekly    *GeminiWebUsageWindow `json:"usageWeekly,omitempty"`
+	UsageUpdatedAt int64                 `json:"usageUpdatedAt,omitempty"`
+	CooldownUntil  int64                 `json:"cooldownUntil,omitempty"`
+	BackoffLevel   int                   `json:"backoffLevel,omitempty"`
+	LastError      string                `json:"lastError,omitempty"`
+	RequestCount   int64                 `json:"requestCount"`
+	ErrorCount     int64                 `json:"errorCount"`
 }
 
 // GeminiWebSession is an initialized runtime session ready to execute RPCs for one account.
@@ -139,6 +156,7 @@ type GeminiWebSession struct {
 	Client          *http.Client
 	Models          []GeminiWebModel
 	Tier            string
+	LastRotateAt    time.Time
 
 	mu    sync.Mutex
 	reqID int
@@ -558,18 +576,21 @@ func (m *GeminiWebManager) List() ([]GeminiWebAccountSummary, error) {
 			prio = i + 1
 		}
 		sum := GeminiWebAccountSummary{
-			ID:          a.ID,
-			Label:       a.Label,
-			AuthUser:    a.AuthUser,
-			EmailMasked: a.EmailMasked,
-			Tier:        a.Tier,
-			Status:      a.Status,
-			TosURL:      a.TosURL,
-			Detail:      a.Detail,
-			Source:      a.Source,
-			Disabled:    a.Disabled,
-			Priority:    prio,
-			Models:      a.Models,
+			ID:             a.ID,
+			Label:          a.Label,
+			AuthUser:       a.AuthUser,
+			EmailMasked:    a.EmailMasked,
+			Tier:           a.Tier,
+			Status:         a.Status,
+			TosURL:         a.TosURL,
+			Detail:         a.Detail,
+			Source:         a.Source,
+			Disabled:       a.Disabled,
+			Priority:       prio,
+			Models:         a.Models,
+			Usage5h:        a.Usage5h,
+			UsageWeekly:    a.UsageWeekly,
+			UsageUpdatedAt: a.UsageUpdatedAt,
 		}
 		if st := m.poolState[a.ID]; st != nil {
 			sum.RequestCount = st.RequestCount
@@ -848,11 +869,22 @@ func (m *GeminiWebManager) orderCandidates(accounts []GeminiWebAccount, pool Poo
 		return nil
 	}
 
-	// Prefer PRO tier over FREE when ordering, then fill-first vs round-robin.
+	// Prefer higher tier (ULTRA > PRO > PLUS > FREE), then non-exhausted 5h quota,
+	// then higher remaining 5h percentage, then fill-first vs round-robin.
 	sort.SliceStable(ready, func(i, j int) bool {
 		ti, tj := tierRank(ready[i].Tier), tierRank(ready[j].Tier)
 		if ti != tj {
 			return ti > tj
+		}
+		if ready[i].Usage5h != nil && ready[j].Usage5h != nil {
+			ei := ready[i].Usage5h.RemainingPct <= 0
+			ej := ready[j].Usage5h.RemainingPct <= 0
+			if ei != ej {
+				return !ei
+			}
+			if pool.Strategy == PoolStrategyFillFirst && ready[i].Usage5h.RemainingPct != ready[j].Usage5h.RemainingPct {
+				return ready[i].Usage5h.RemainingPct > ready[j].Usage5h.RemainingPct
+			}
 		}
 		si, sj := m.gwPoolStateLocked(ready[i].ID), m.gwPoolStateLocked(ready[j].ID)
 		if pool.Strategy == PoolStrategyRoundRobin {
@@ -869,6 +901,8 @@ func (m *GeminiWebManager) orderCandidates(accounts []GeminiWebAccount, pool Poo
 
 func tierRank(tier string) int {
 	switch strings.ToUpper(tier) {
+	case "ULTRA":
+		return 4
 	case "PRO":
 		return 3
 	case "PLUS":
@@ -885,6 +919,12 @@ func (m *GeminiWebManager) ensureSession(ctx context.Context, acc GeminiWebAccou
 	sess := m.sessions[acc.ID]
 	m.sessionsMu.Unlock()
 	if sess != nil && sess.AccessToken != "" {
+		sess.mu.Lock()
+		dueRotate := sess.LastRotateAt.IsZero() || m.now().Sub(sess.LastRotateAt) >= geminiWebRotateInterval
+		sess.mu.Unlock()
+		if dueRotate {
+			_ = m.RotateSessionCookies(ctx, sess, false)
+		}
 		return sess, nil
 	}
 	fresh, status, detail, models, tier, err := m.initSession(ctx, acc)
@@ -900,10 +940,106 @@ func (m *GeminiWebManager) ensureSession(ctx context.Context, acc GeminiWebAccou
 		fresh.Models = acc.Models
 	}
 	fresh.Tier = tier
+	fresh.LastRotateAt = m.now()
 	m.sessionsMu.Lock()
 	m.sessions[acc.ID] = fresh
 	m.sessionsMu.Unlock()
 	return fresh, nil
+}
+
+// RotateSessionCookies calls accounts.google.com/RotateCookies to refresh __Secure-1PSIDTS
+// and persists any updated cookies back to disk so sessions stay valid when the browser is closed.
+func (m *GeminiWebManager) RotateSessionCookies(ctx context.Context, sess *GeminiWebSession, force bool) error {
+	if sess == nil || sess.Client == nil {
+		return errors.New("session not initialized")
+	}
+	sess.mu.Lock()
+	if !force && !sess.LastRotateAt.IsZero() && m.now().Sub(sess.LastRotateAt) < time.Minute {
+		sess.mu.Unlock()
+		return nil
+	}
+	sess.LastRotateAt = m.now()
+	sess.mu.Unlock()
+
+	rCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(rCtx, http.MethodPost, geminiWebRotateURL, strings.NewReader(`[000,"-0000000000000000000"]`))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", geminiWebDefaultUserUA)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", geminiWebAccountsOrigin)
+
+	resp, err := sess.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		m.sessionsMu.Lock()
+		delete(m.sessions, sess.AccountID)
+		m.sessionsMu.Unlock()
+		return fmt.Errorf("cookie rotation unauthorized (HTTP %d)", resp.StatusCode)
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("cookie rotation returned HTTP %d", resp.StatusCode)
+	}
+
+	m.persistJarCookies(ctx, sess.AccountID, sess.Client)
+	return nil
+}
+
+func (m *GeminiWebManager) persistJarCookies(ctx context.Context, accountID string, client *http.Client) {
+	if client == nil || client.Jar == nil {
+		return
+	}
+	updates := make(map[string]string)
+	for _, rawU := range []string{"https://google.com/", "https://accounts.google.com/", "https://gemini.google.com/"} {
+		u, err := url.Parse(rawU)
+		if err != nil {
+			continue
+		}
+		for _, c := range client.Jar.Cookies(u) {
+			if c.Name != "" && c.Value != "" {
+				updates[c.Name] = c.Value
+			}
+		}
+	}
+	if len(updates) == 0 {
+		return
+	}
+	if err := m.lockStore(ctx); err != nil {
+		return
+	}
+	defer m.unlockStore()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	data, err := m.loadLocked()
+	if err != nil {
+		return
+	}
+	changed := false
+	for i := range data.Accounts {
+		if data.Accounts[i].ID != accountID {
+			continue
+		}
+		for j := range data.Accounts[i].Cookies {
+			c := &data.Accounts[i].Cookies[j]
+			if nv, ok := updates[c.Name]; ok && nv != "" && nv != c.Value {
+				c.Value = nv
+				changed = true
+			}
+		}
+		if changed {
+			data.Accounts[i].UpdatedAt = m.now().UTC()
+		}
+		break
+	}
+	if changed {
+		_ = m.saveLocked(data)
+	}
 }
 
 func (m *GeminiWebManager) probeAccount(ctx context.Context, acc *GeminiWebAccount) {
@@ -936,10 +1072,84 @@ func (m *GeminiWebManager) probeAccount(ctx context.Context, acc *GeminiWebAccou
 		acc.TosURL = ""
 	}
 	if sess != nil && status == "ready" {
+		if u5, uw, uTier, uerr := m.fetchUsageInfo(ctx, sess); uerr == nil {
+			if u5 != nil {
+				acc.Usage5h = u5
+			}
+			if uw != nil {
+				acc.UsageWeekly = uw
+			}
+			if uTier != "" {
+				acc.Tier = uTier
+				sess.Tier = uTier
+			}
+			acc.UsageUpdatedAt = m.now().UnixMilli()
+		}
+		sess.LastRotateAt = m.now()
 		m.sessionsMu.Lock()
 		m.sessions[acc.ID] = sess
 		m.sessionsMu.Unlock()
 	}
+}
+
+// FetchAllUsage refreshes jSf9Qc 5h/weekly quota metrics for ready Gemini Web accounts.
+func (m *GeminiWebManager) FetchAllUsage(ctx context.Context, force bool) ([]GeminiWebAccountSummary, error) {
+	m.mu.Lock()
+	data, err := m.loadLocked()
+	m.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	nowMs := m.now().UnixMilli()
+	updated := make(map[string]GeminiWebAccount)
+	for _, a := range data.Accounts {
+		if a.Disabled || a.Status != "ready" {
+			continue
+		}
+		if !force && a.UsageUpdatedAt > 0 && nowMs-a.UsageUpdatedAt < 60*1000 {
+			continue
+		}
+		sess, err := m.ensureSession(ctx, a)
+		if err != nil {
+			continue
+		}
+		u5, uw, uTier, uerr := m.fetchUsageInfo(ctx, sess)
+		if uerr != nil {
+			continue
+		}
+		if u5 != nil {
+			a.Usage5h = u5
+		}
+		if uw != nil {
+			a.UsageWeekly = uw
+		}
+		if uTier != "" {
+			a.Tier = uTier
+		}
+		a.UsageUpdatedAt = nowMs
+		updated[a.ID] = a
+	}
+	if len(updated) > 0 {
+		if err := m.lockStore(ctx); err == nil {
+			m.mu.Lock()
+			if cur, lerr := m.loadLocked(); lerr == nil {
+				for i := range cur.Accounts {
+					if u, ok := updated[cur.Accounts[i].ID]; ok {
+						cur.Accounts[i].Usage5h = u.Usage5h
+						cur.Accounts[i].UsageWeekly = u.UsageWeekly
+						cur.Accounts[i].UsageUpdatedAt = u.UsageUpdatedAt
+						if u.Tier != "" {
+							cur.Accounts[i].Tier = u.Tier
+						}
+					}
+				}
+				_ = m.saveLocked(cur)
+			}
+			m.mu.Unlock()
+			m.unlockStore()
+		}
+	}
+	return m.List()
 }
 
 func (m *GeminiWebManager) newHTTPClient(cookies []GeminiWebCookie, authUser int) (*http.Client, error) {
@@ -1124,14 +1334,14 @@ func (m *GeminiWebManager) initSession(ctx context.Context, acc GeminiWebAccount
 	return sess, status, detail, models, tier, nil
 }
 
-func (m *GeminiWebManager) fetchUserStatus(ctx context.Context, sess *GeminiWebSession) (string, string, []GeminiWebModel, string, error) {
+func (m *GeminiWebManager) executeBatchRPC(ctx context.Context, sess *GeminiWebSession, rpcID, payload, sourcePath string) ([]any, error) {
 	u, _ := url.Parse(sess.BaseURL() + "/_/BardChatUi/data/batchexecute")
 	q := u.Query()
-	q.Set("rpcids", geminiWebGetUserStatusID)
+	q.Set("rpcids", rpcID)
 	q.Set("hl", sess.Language)
 	q.Set("_reqid", strconv.Itoa(sess.NextReqID()))
 	q.Set("rt", "c")
-	q.Set("source-path", "/app")
+	q.Set("source-path", sourcePath)
 	if sess.BuildLabel != "" {
 		q.Set("bl", sess.BuildLabel)
 	}
@@ -1140,14 +1350,14 @@ func (m *GeminiWebManager) fetchUserStatus(ctx context.Context, sess *GeminiWebS
 	}
 	u.RawQuery = q.Encode()
 
-	fReq, _ := json.Marshal([][][]any{{{geminiWebGetUserStatusID, "[]", nil, "generic"}}})
+	fReq, _ := json.Marshal([][][]any{{{rpcID, payload, nil, "generic"}}})
 	form := url.Values{}
 	form.Set("at", sess.AccessToken)
 	form.Set("f.req", string(fReq))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", "", nil, "", err
+		return nil, err
 	}
 	req.Header.Set("User-Agent", geminiWebDefaultUserUA)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=utf-8")
@@ -1160,12 +1370,12 @@ func (m *GeminiWebManager) fetchUserStatus(ctx context.Context, sess *GeminiWebS
 
 	resp, err := sess.Client.Do(req)
 	if err != nil {
-		return "", "", nil, "", err
+		return nil, err
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", "", nil, "", fmt.Errorf("otAQ7b returned HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("%s returned HTTP %d", rpcID, resp.StatusCode)
 	}
 
 	frames := ExtractGeminiRPCFrames(string(raw))
@@ -1174,7 +1384,7 @@ func (m *GeminiWebManager) fetchUserStatus(ctx context.Context, sess *GeminiWebS
 		if !ok || len(arr) < 3 {
 			continue
 		}
-		if id, _ := arr[1].(string); id != geminiWebGetUserStatusID {
+		if id, _ := arr[1].(string); id != rpcID {
 			continue
 		}
 		bodyStr, _ := arr[2].(string)
@@ -1182,20 +1392,84 @@ func (m *GeminiWebManager) fetchUserStatus(ctx context.Context, sess *GeminiWebS
 			continue
 		}
 		var partBody []any
-		if json.Unmarshal([]byte(bodyStr), &partBody) != nil {
+		if json.Unmarshal([]byte(bodyStr), &partBody) == nil {
+			return partBody, nil
+		}
+	}
+	return nil, fmt.Errorf("%s payload missing", rpcID)
+}
+
+func (m *GeminiWebManager) fetchUserStatus(ctx context.Context, sess *GeminiWebSession) (string, string, []GeminiWebModel, string, error) {
+	partBody, err := m.executeBatchRPC(ctx, sess, geminiWebGetUserStatusID, "[]", "/app")
+	if err != nil {
+		return "expired", err.Error(), nil, "", err
+	}
+	code, hasCode := JSPBInt(partBody, 14)
+	status, detail := mapAccountStatusCode(code, hasCode)
+
+	tierFlags, _ := JSPBNested(partBody, 16).([]any)
+	capFlags, _ := JSPBNested(partBody, 17).([]any)
+	capacity, capacityField, tier := computeCapacityAndTier(tierFlags, capFlags)
+
+	models := parseModelsFromOT(partBody, capacity, capacityField)
+	return status, detail, models, tier, nil
+}
+
+func (m *GeminiWebManager) fetchUsageInfo(ctx context.Context, sess *GeminiWebSession) (*GeminiWebUsageWindow, *GeminiWebUsageWindow, string, error) {
+	partBody, err := m.executeBatchRPC(ctx, sess, geminiWebGetUsageInfoID, "[]", "/usage")
+	if err != nil {
+		return nil, nil, "", err
+	}
+	var tierLabel string
+	if tid, ok := JSPBInt(partBody, 0); ok {
+		switch tid {
+		case 1:
+			tierLabel = "FREE"
+		case 2:
+			tierLabel = "PRO"
+		case 3, 6:
+			tierLabel = "ULTRA"
+		case 4:
+			tierLabel = "PLUS"
+		}
+	}
+	items, _ := JSPBNested(partBody, 1).([]any)
+	var w5h, wWeek *GeminiWebUsageWindow
+	for _, it := range items {
+		metricType, ok := JSPBInt(it, 2)
+		if !ok || metricType == 3 {
 			continue
 		}
-		code, hasCode := JSPBInt(partBody, 14)
-		status, detail := mapAccountStatusCode(code, hasCode)
-
-		tierFlags, _ := JSPBNested(partBody, 16).([]any)
-		capFlags, _ := JSPBNested(partBody, 17).([]any)
-		capacity, capacityField, tier := computeCapacityAndTier(tierFlags, capFlags)
-
-		models := parseModelsFromOT(partBody, capacity, capacityField)
-		return status, detail, models, tier, nil
+		usageLvl := 0.0
+		if ul, ok := JSPBNested(it, 1).(float64); ok {
+			usageLvl = ul
+		}
+		pctUsed := int(usageLvl*100 + 0.5)
+		if pctUsed < 0 {
+			pctUsed = 0
+		} else if pctUsed > 100 {
+			pctUsed = 100
+		}
+		win := &GeminiWebUsageWindow{
+			UsageLevel:   usageLvl,
+			UsagePct:     pctUsed,
+			RemainingPct: 100 - pctUsed,
+		}
+		if rem, ok := JSPBNested(it, 0).(float64); ok {
+			r := rem
+			win.RemainingCredits = &r
+		}
+		if rts, ok := JSPBInt(it, 3, 0, 0); ok && rts > 0 {
+			win.ResetAt = int64(rts) * 1000
+		}
+		switch metricType {
+		case 1:
+			w5h = win
+		case 2:
+			wWeek = win
+		}
 	}
-	return "expired", "no otAQ7b status payload", nil, "", errors.New("otAQ7b payload missing")
+	return w5h, wWeek, tierLabel, nil
 }
 
 func mapAccountStatusCode(code int, present bool) (string, string) {

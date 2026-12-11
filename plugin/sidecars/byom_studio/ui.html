@@ -1672,8 +1672,10 @@
         </div>
         <div id="gw-paste-box" class="hidden" style="margin-bottom:8px;">
           <textarea id="gw-cookie-json" rows="4" style="width:100%;font-family:var(--mono,monospace);font-size:11px;margin-bottom:6px;" placeholder="Paste cookie JSON array from Cookie-Editor / browser DevTools…" data-i18n-placeholder="account.gw_paste_placeholder"></textarea>
-          <div style="display:flex;gap:6px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button type="button" class="btn btn-primary btn-sm" id="btn-gw-import-json" data-i18n="account.gw_import_btn">Import Cookie JSON</button>
+            <button type="button" class="btn btn-sm" id="btn-gw-upload-file" data-i18n="account.gw_upload_file">Choose .json file</button>
+            <input type="file" id="gw-cookie-file" accept=".json,application/json" style="display:none;" />
             <button type="button" class="btn btn-sm" id="btn-gw-cancel-paste" data-i18n="common.cancel">Cancel</button>
           </div>
         </div>
@@ -1967,6 +1969,7 @@ const I18N = {
     "account.gw_open_tos": "Accept ToS",
     "account.gw_paste_btn": "+ Paste Cookie JSON",
     "account.gw_paste_placeholder": "Paste cookie JSON array from Cookie-Editor / browser DevTools…",
+    "account.gw_quota_5h": "5h {pct}%",
     "account.gw_refresh_btn": "Re-check",
     "account.gw_refreshed": "Refreshed {count} Gemini Web slot(s).",
     "account.gw_removed": "Removed Gemini Web account.",
@@ -1974,6 +1977,7 @@ const I18N = {
     "account.gw_status_expired": "expired",
     "account.gw_status_tos": "ToS pending",
     "account.gw_title": "Gemini Web (Firefox / Cookie)",
+    "account.gw_upload_file": "Choose .json file",
     "account.import_codex": "Import ~/.codex",
     "account.import_codex_title": "Import an existing Codex CLI login from ~/.codex/auth.json",
     "account.kiro_account": "Kiro account",
@@ -2238,6 +2242,7 @@ const I18N = {
     "provider.kind_apikey_host": "API Key · {host}",
     "provider.kind_chatgpt_pinned": "ChatGPT OAuth · {account}",
     "provider.kind_chatgpt_pool": "ChatGPT OAuth · Pool ({ready}/{total} ready)",
+    "provider.kind_gemini_web": "Gemini Web ({ready}/{total} ready)",
     "provider.kind_kiro": "Kiro subscription",
     "provider.kind_local": "Local",
     "provider.kind_local_host": "Local · {host}",
@@ -2607,6 +2612,7 @@ const I18N = {
     "account.gw_open_tos": "Mở xác nhận ToS",
     "account.gw_paste_btn": "+ Dán Cookie JSON",
     "account.gw_paste_placeholder": "Dán mảng Cookie JSON xuất từ Cookie-Editor / trình duyệt…",
+    "account.gw_quota_5h": "5h {pct}%",
     "account.gw_refresh_btn": "Kiểm tra lại",
     "account.gw_refreshed": "Đã kiểm tra lại {count} tài khoản Gemini Web.",
     "account.gw_removed": "Đã gỡ tài khoản Gemini Web.",
@@ -2614,6 +2620,7 @@ const I18N = {
     "account.gw_status_expired": "hết hạn",
     "account.gw_status_tos": "chờ xác nhận ToS",
     "account.gw_title": "Gemini Web (Firefox / Cookie)",
+    "account.gw_upload_file": "Chọn file .json",
     "account.import_codex": "Nhập ~/.codex",
     "account.import_codex_title": "Nhập phiên đăng nhập Codex CLI sẵn có từ ~/.codex/auth.json",
     "account.kiro_account": "Tài khoản Kiro",
@@ -2878,6 +2885,7 @@ const I18N = {
     "provider.kind_apikey_host": "API Key · {host}",
     "provider.kind_chatgpt_pinned": "ChatGPT OAuth · {account}",
     "provider.kind_chatgpt_pool": "ChatGPT OAuth · Pool ({ready}/{total} sẵn sàng)",
+    "provider.kind_gemini_web": "Gemini Web ({ready}/{total} sẵn sàng)",
     "provider.kind_kiro": "Gói Kiro subscription",
     "provider.kind_local": "Cục bộ",
     "provider.kind_local_host": "Cục bộ · {host}",
@@ -4083,6 +4091,12 @@ function providerHost(url) {
 
 function providerKindLabel(p) {
   if (p.api === 'kiro') return t('provider.kind_kiro');
+  if (p.api === 'gemini-web') {
+    const accounts = state.overview?.geminiWebAccounts || [];
+    const now = Date.now();
+    const ready = accounts.filter((a) => !a.disabled && a.status === 'ready' && !(a.cooldownUntil > now)).length;
+    return t('provider.kind_gemini_web', { ready, total: accounts.length });
+  }
   if (p.auth === 'chatgpt-oauth') {
     const accounts = state.overview?.chatgptAccounts || [];
     if (p.accountId) {
@@ -4767,6 +4781,15 @@ function renderProviderUsageCards() {
       const cls = pct >= 95 ? 'b-err' : pct >= 85 ? 'b-warn' : 'b-ok';
       quotaPill += '<span class="badge ' + cls + '" title="' + esc(t('usage.kiro_credits_title')) + '">' + esc(t('usage.kiro_credits_badge', { pct: pct.toFixed(0) })) + '</span>';
     }
+    if (cfg?.api === 'gemini-web') {
+      const gwReady = (ov.geminiWebAccounts || []).filter((a) => !a.disabled && a.status === 'ready' && a.usage5h);
+      if (gwReady.length) {
+        const bestGw = gwReady.reduce((a, b) => (Number(b.usage5h?.remainingPct || 0) > Number(a.usage5h?.remainingPct || 0) ? b : a));
+        const rem = Math.max(0, Math.min(100, Number(bestGw.usage5h?.remainingPct ?? 100)));
+        const cls = rem <= 15 ? 'b-err' : rem <= 40 ? 'b-warn' : 'b-ok';
+        quotaPill += '<span class="badge ' + cls + '">' + esc(t('account.gw_quota_5h', { pct: rem })) + '</span>';
+      }
+    }
 
     // Per-model rows for this provider (combine configured models + telemetry)
     const modelStatsForProv = byModel.filter((m) => m.providerId === id);
@@ -5045,6 +5068,7 @@ function renderProviders() {
                     '<option value="openai-compatible" ' + (p.api === 'openai-compatible' ? 'selected' : '') + '>openai-compatible (/v1/chat/completions)</option>' +
                     '<option value="openai-responses" ' + (p.api === 'openai-responses' ? 'selected' : '') + '>openai-responses (/v1/responses)</option>' +
                     '<option value="kiro" ' + (p.api === 'kiro' ? 'selected' : '') + '>kiro (CodeWhisperer subscription)</option>' +
+                    '<option value="gemini-web" ' + (p.api === 'gemini-web' ? 'selected' : '') + '>gemini-web (Gemini Web session)</option>' +
                   '</select>' +
                 '</div>' +
                 '<div class="field"><label>' + esc(t('provider.auth_mode')) + '</label>' +
@@ -6477,6 +6501,7 @@ function renderGeminiWebAccounts() {
       '</label>' +
       '<span class="acct-name">' + esc(acctName) + '</span>' +
       '<span class="badge b-gray">' + esc(a.tier || 'WEB') + (a.source ? ' · ' + esc(a.source) : '') + '</span>' +
+      (a.usage5h ? '<span class="badge ' + (Number(a.usage5h.remainingPct) <= 15 ? 'b-err' : Number(a.usage5h.remainingPct) <= 40 ? 'b-warn' : 'b-ok') + '">' + esc(t('account.gw_quota_5h', { pct: Number(a.usage5h.remainingPct ?? 100) })) + '</span>' : '') +
       statusBadge +
       (a.status === 'tos_pending' && a.tosUrl ? '<a class="btn btn-sm" href="' + esc(a.tosUrl) + '" target="_blank" rel="noopener">' + esc(t('account.gw_open_tos')) + '</a>' : '') +
       (Number(a.requestCount) ? '<span class="badge b-gray">' + esc(t('account.acct_foot_metrics', { reqs: Number(a.requestCount) })) + '</span>' : '') +
@@ -6922,6 +6947,19 @@ function init() {
   };
   $('#btn-gw-cancel-paste').onclick = () => {
     $('#gw-paste-box')?.classList?.add('hidden');
+  };
+  $('#btn-gw-upload-file').onclick = () => {
+    $('#gw-cookie-file')?.click();
+  };
+  $('#gw-cookie-file').onchange = async (e) => {
+    const file = e.currentTarget?.files?.[0];
+    if (!file) return;
+    try {
+      const txt = await file.text();
+      if ($('#gw-cookie-json')) $('#gw-cookie-json').value = txt;
+      $('#btn-gw-import-json')?.click();
+    } catch (err) { toast(t('account.gw_import_failed', { error: err.message }), 'err'); }
+    finally { e.currentTarget.value = ''; }
   };
   $('#btn-gw-import-json').onclick = async (e) => {
     const raw = ($('#gw-cookie-json')?.value || '').trim();

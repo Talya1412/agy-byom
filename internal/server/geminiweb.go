@@ -124,7 +124,71 @@ func (s *Server) executeGeminiWebTarget(
 			return http.StatusOK, ttft, usage, sess.AccountID, nil
 		}
 
-		// Streaming response: commit SSE/JSON headers
+		// Streaming response: wait for the first non-error chunk before committing HTTP 200
+		// so quota (1037) / transient (1013) RPC errors inside HTTP 200 frames still fail over cleanly.
+		type gwStreamDone struct {
+			usage protocol.UsageSnapshot
+			err   error
+		}
+		chunkCh := make(chan *protocol.GeminiResponse, 8)
+		doneCh := make(chan gwStreamDone, 1)
+
+		pr, pw := io.Pipe()
+		go func() {
+			serr := protocol.GeminiWebStreamToAnthropicSSE(ctx, res.Body, pw, target.Model.ID, thinkingEnabled, prep.HasTools, inTok)
+			_ = res.Body.Close()
+			_ = pw.CloseWithError(serr)
+		}()
+		go func() {
+			u, serr := protocol.StreamAnthropicToGemini(pr, target.Ref, func(chunk *protocol.GeminiResponse) error {
+				select {
+				case chunkCh <- chunk:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}, protocol.NewToolResponseContext(gReq))
+			_ = pr.Close()
+			doneCh <- gwStreamDone{usage: u, err: serr}
+		}()
+
+		var (
+			firstChunk *protocol.GeminiResponse
+			preDone    *gwStreamDone
+		)
+		select {
+		case c := <-chunkCh:
+			firstChunk = c
+		case d := <-doneCh:
+			// Drain one buffered chunk if it raced just before doneCh
+			select {
+			case c := <-chunkCh:
+				firstChunk = c
+			default:
+				preDone = &d
+			}
+		}
+
+		if firstChunk == nil {
+			var serr error
+			if preDone != nil {
+				serr = preDone.err
+			}
+			if serr == nil {
+				serr = errors.New("empty stream from Gemini Web")
+			}
+			st := http.StatusBadGateway
+			if ue, ok := serr.(*protocol.GeminiWebUpstreamError); ok && ue.StatusCode != 0 {
+				st = ue.StatusCode
+			}
+			s.geminiWeb.MarkFailure(sess.AccountID, st, serr.Error())
+			lastStatus, lastErr = st, serr
+			if st == http.StatusTooManyRequests || st == http.StatusServiceUnavailable || st == http.StatusUnauthorized || st == http.StatusBadGateway {
+				continue
+			}
+			return st, time.Since(reqStart).Milliseconds(), protocol.UsageSnapshot{}, sess.AccountID, serr
+		}
+
 		flusher, _ := w.(http.Flusher)
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
@@ -139,32 +203,12 @@ func (s *Server) executeGeminiWebTarget(
 		}
 		w.WriteHeader(http.StatusOK)
 
-		var firstChunk bool
-		var ttftMs int64
+		ttftMs := time.Since(reqStart).Milliseconds()
 		var arrayStarted bool
 		if !wantSSE {
 			_, _ = io.WriteString(w, "[")
 		}
-
-		pr, pw := io.Pipe()
-		go func() {
-			serr := protocol.GeminiWebStreamToAnthropicSSE(ctx, res.Body, pw, target.Model.ID, thinkingEnabled, prep.HasTools, inTok)
-			_ = res.Body.Close()
-			if serr != nil {
-				st := http.StatusBadGateway
-				if ue, ok := serr.(*protocol.GeminiWebUpstreamError); ok && ue.StatusCode != 0 {
-					st = ue.StatusCode
-				}
-				s.geminiWeb.MarkFailure(sess.AccountID, st, serr.Error())
-			}
-			_ = pw.CloseWithError(serr)
-		}()
-
-		usage, streamErr := protocol.StreamAnthropicToGemini(pr, target.Ref, func(chunk *protocol.GeminiResponse) error {
-			if !firstChunk {
-				firstChunk = true
-				ttftMs = time.Since(reqStart).Milliseconds()
-			}
+		writeStreamChunk := func(chunk *protocol.GeminiResponse) error {
 			b, err := json.Marshal(chunk)
 			if err != nil {
 				return err
@@ -188,20 +232,52 @@ func (s *Server) executeGeminiWebTarget(
 				flusher.Flush()
 			}
 			return nil
-		}, protocol.NewToolResponseContext(gReq))
-		_ = pr.Close()
+		}
 
-		if !wantSSE && streamErr == nil {
+		writeErr := writeStreamChunk(firstChunk)
+		var finalDone gwStreamDone
+		if preDone != nil {
+			finalDone = *preDone
+		} else {
+		streamLoop:
+			for {
+				select {
+				case c := <-chunkCh:
+					if writeErr == nil {
+						writeErr = writeStreamChunk(c)
+					}
+				case d := <-doneCh:
+					finalDone = d
+					for {
+						select {
+						case c := <-chunkCh:
+							if writeErr == nil {
+								writeErr = writeStreamChunk(c)
+							}
+						default:
+							break streamLoop
+						}
+					}
+				}
+			}
+		}
+
+		if writeErr != nil {
+			s.geminiWeb.MarkFailure(sess.AccountID, http.StatusBadGateway, writeErr.Error())
+			return http.StatusOK, ttftMs, finalDone.usage, sess.AccountID, fmt.Errorf("%w: %v", errStreamCommitted, writeErr)
+		}
+		if finalDone.err != nil {
+			s.geminiWeb.MarkFailure(sess.AccountID, http.StatusBadGateway, finalDone.err.Error())
+			return http.StatusOK, ttftMs, finalDone.usage, sess.AccountID, fmt.Errorf("%w: %v", errStreamCommitted, finalDone.err)
+		}
+		if !wantSSE {
 			_, _ = io.WriteString(w, "]")
 			if flusher != nil {
 				flusher.Flush()
 			}
 		}
-		if streamErr != nil {
-			return http.StatusOK, ttftMs, usage, sess.AccountID, fmt.Errorf("%w: %v", errStreamCommitted, streamErr)
-		}
 		s.geminiWeb.MarkSuccess(sess.AccountID)
-		return http.StatusOK, ttftMs, usage, sess.AccountID, nil
+		return http.StatusOK, ttftMs, finalDone.usage, sess.AccountID, nil
 	}
 
 	if lastErr == nil {
@@ -419,4 +495,16 @@ func (s *Server) handleGeminiWebModels(w http.ResponseWriter, _ *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "models": out})
+}
+
+func (s *Server) handleGeminiWebUsage(w http.ResponseWriter, r *http.Request) {
+	force := r.Method == http.MethodPost || r.URL.Query().Get("force") == "1"
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	accounts, err := s.geminiWeb.FetchAllUsage(ctx, force)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "accounts": accounts})
 }

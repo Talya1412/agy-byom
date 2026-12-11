@@ -166,6 +166,10 @@ app.api('/api/gemini-web/models', (data) => proxyGateway('/api/v1/gemini-web/mod
   method: 'POST',
   body: JSON.stringify(data || {}),
 }), 'POST');
+app.api('/api/gemini-web/usage', (data) => proxyGateway('/api/v1/gemini-web/usage', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}, 35000), 'POST');
 app.api('/api/antigravity/sync', (data) => proxyGateway('/api/v1/antigravity/sync', { method: 'POST', body: JSON.stringify(data || {}) }), 'POST');
 app.api('/api/metrics/reset', () => proxyGateway('/api/v1/metrics/reset', { method: 'POST', body: '{}' }), 'POST');
 app.api('/api/breaker/reset', () => proxyGateway('/api/v1/breaker/reset', { method: 'POST', body: '{}' }), 'POST');

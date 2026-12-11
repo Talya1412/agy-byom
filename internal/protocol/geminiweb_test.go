@@ -94,6 +94,12 @@ func TestGeminiWebErrorCode1037MapsTo429(t *testing.T) {
 	if !ok || up.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 GeminiWebUpstreamError, got %T (%v)", err, err)
 	}
+	// Test overlap alignment when markdown formatting changes earlier in already-streamed prose.
+	delta1, s1 := gwTextDelta("Hello **world**, item ", "", false)
+	delta2, _ := gwTextDelta("Hello *world*, item two", s1, true)
+	if delta1 == "" || delta2 != "two" {
+		t.Fatalf("expected non-duplicating delta \"two\", got delta1=%q delta2=%q", delta1, delta2)
+	}
 }
 
 func itoaGW(n int) string {

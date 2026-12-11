@@ -495,6 +495,8 @@ func cmdDoctor(args []string) error {
 
 	siwc := auth.NewSIWCManager(auth.DefaultChatGPTAccountsPath(filepath.Dir(store.Path())), nil)
 	chatgptAccounts, _ := siwc.List()
+	gwMgr := auth.NewGeminiWebManager(filepath.Join(filepath.Dir(store.Path()), "gemini_web_accounts.json"))
+	geminiWebAccounts, _ := gwMgr.List()
 
 	// Read-only macOS health probes. They are informational only: they never
 	// change the doctor exit status and never touch launchd/Keychain state.
@@ -537,22 +539,23 @@ func cmdDoctor(args []string) error {
 
 	if *jsonOut {
 		out := map[string]any{
-			"version":         version.Version,
-			"build":           version.CurrentBuildInfo(),
-			"configPath":      store.Path(),
-			"configExists":    store.Exists(),
-			"providers":       len(cfg.Providers),
-			"validationOk":    valErr == nil,
-			"antigravity":     st,
-			"plugin":          plugin,
-			"chatgptAccounts": chatgptAccounts,
-			"trustStore":      trust,
-			"launchd":         launchd,
-			"gatewayOnline":   gatewayOnline,
-			"endpoint":        base,
-			"probes":          probes,
-			"warnings":        dangling,
-			"ok":              !critical,
+			"version":           version.Version,
+			"build":             version.CurrentBuildInfo(),
+			"configPath":        store.Path(),
+			"configExists":      store.Exists(),
+			"providers":         len(cfg.Providers),
+			"validationOk":      valErr == nil,
+			"antigravity":       st,
+			"plugin":            plugin,
+			"chatgptAccounts":   chatgptAccounts,
+			"geminiWebAccounts": geminiWebAccounts,
+			"trustStore":        trust,
+			"launchd":           launchd,
+			"gatewayOnline":     gatewayOnline,
+			"endpoint":          base,
+			"probes":            probes,
+			"warnings":          dangling,
+			"ok":                !critical,
 		}
 		if hasGatewayUpdate {
 			out["update"] = gatewayUpdate
@@ -585,6 +588,12 @@ func cmdDoctor(args []string) error {
 	}
 	fmt.Printf("[Antigravity Plugin] %s\n", plugin.Summary())
 	fmt.Printf("[ChatGPT OAuth]    %d account(s) saved\n", len(chatgptAccounts))
+	fmt.Printf("[Gemini Web]       %d account(s) saved\n", len(geminiWebAccounts))
+	for _, a := range geminiWebAccounts {
+		if a.Status == "tos_pending" && a.TosURL != "" {
+			fmt.Printf("  ! Accept Gemini ToS for %s (%s): %s\n", a.Label, a.ID, a.TosURL)
+		}
+	}
 	fmt.Printf("[Antigravity App]  %s (inSync=%v, synced=%d, pending=%d)\n", st.SettingsPath, st.InSync, len(st.SyncedKeys), len(st.PendingKeys))
 	fmt.Printf("[Antigravity Hub]  %s (inSync=%v, synced=%d, pending=%d)\n", st.Hub.SettingsPath, st.Hub.InSync, len(st.Hub.SyncedKeys), len(st.Hub.PendingKeys))
 	if st.IDE.Installed {
