@@ -89,14 +89,33 @@ func DefaultLocalRuntimes() []LocalRuntime {
 
 // GeminiWebModelSpec returns a calibrated ModelConfig for a discovered Gemini Web model.
 func GeminiWebModelSpec(id, displayName string) ModelConfig {
-	name := strings.TrimSpace(displayName)
-	if name == "" {
-		name = id
+	var name string
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "gemini-auto":
+		name = "Gemini Web Auto"
+	case "gemini-4-hydrogen":
+		name = "Gemini 4 Hydrogen (Web)"
+	case "gemini-neon":
+		name = "Gemini 4 Neon (Web)"
+	case "gemini-flash":
+		name = "Gemini Flash (Web)"
+	case "gemini-pro":
+		name = "Gemini Pro (Web)"
+	default:
+		trimmed := strings.TrimSpace(displayName)
+		if trimmed == "" {
+			trimmed = id
+		}
+		if strings.HasSuffix(trimmed, "(Web)") {
+			name = trimmed
+		} else {
+			name = trimmed + " (Web)"
+		}
 	}
 	return ModelConfig{
 		ID:        id,
 		Alias:     SanitizeModelAlias(id),
-		Name:      name + " (Web)",
+		Name:      name,
 		Enabled:   true,
 		Inputs:    []string{"text", "image"},
 		Reasoning: true,

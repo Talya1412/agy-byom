@@ -1487,7 +1487,12 @@ func (m *GeminiWebManager) executeBatchRPC(ctx context.Context, sess *GeminiWebS
 	u, _ := url.Parse(sess.BaseURL() + "/_/BardChatUi/data/batchexecute")
 	q := u.Query()
 	q.Set("rpcids", rpcID)
-	q.Set("hl", sess.Language)
+	hl := sess.Language
+	if rpcID == geminiWebGetUserStatusID {
+		// Keep discovered model catalog names in English regardless of browser UI locale.
+		hl = "en"
+	}
+	q.Set("hl", hl)
 	q.Set("_reqid", strconv.Itoa(sess.NextReqID()))
 	q.Set("rt", "c")
 	q.Set("source-path", sourcePath)
