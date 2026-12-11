@@ -80,17 +80,23 @@ func (s *Server) executeGeminiWebTarget(
 		refreshedModelsForSess := false
 		disablePrefixCache := false
 		toolNudged := false
+		promotedFlash := false
+		canPromoteFlash := prep.HasTools && !strings.Contains(strings.ToLower(target.Model.ID), "hydrogen") && !strings.Contains(strings.ToLower(target.Model.ID), "flash")
 
 	retrySameSess:
-		for localTry := 0; localTry < 3; localTry++ {
-			gwModel := sess.ResolveModel(target.Model.ID)
+		for localTry := 0; localTry < 4; localTry++ {
+			resolvedModelID := target.Model.ID
+			if promotedFlash {
+				resolvedModelID = "gemini-4-hydrogen"
+			}
+			gwModel := sess.ResolveModel(resolvedModelID)
 			promptToSend := prep.Prompt
 			attsToSend := prep.Attachments
 			var metaToSend []any
 			var prefixEntry protocol.GeminiWebPrefixEntry
 			usedPrefixCache := false
 
-			if prep.CanContinue && !disablePrefixCache {
+			if prep.CanContinue && !disablePrefixCache && !promotedFlash {
 				if entry, ok := protocol.LookupGeminiWebPrefix(sess.AccountID, gwModel.ModelID, prep.PrefixKey); ok {
 					usedPrefixCache = true
 					prefixEntry = entry
@@ -141,8 +147,9 @@ func (s *Server) executeGeminiWebTarget(
 				break retrySameSess
 			}
 
+			rejectToolRefusal := prep.HasTools && (!toolNudged || (canPromoteFlash && !promotedFlash))
 			streamMeta := protocol.GeminiWebStreamMeta{
-				RejectToolRefusal: prep.HasTools && !toolNudged,
+				RejectToolRefusal: rejectToolRefusal,
 			}
 			if !isStream {
 				aResp, parseErr := protocol.GeminiWebStreamToAnthropicWithMeta(ctx, res.Body, target.Model.ID, thinkingEnabled, prep.HasTools, inTok, &streamMeta)
@@ -153,9 +160,15 @@ func (s *Server) executeGeminiWebTarget(
 						disablePrefixCache = true
 						continue retrySameSess
 					}
-					if !toolNudged && isGeminiWebToolRefusalErr(parseErr) {
-						toolNudged = true
-						continue retrySameSess
+					if isGeminiWebToolRefusalErr(parseErr) {
+						if !toolNudged {
+							toolNudged = true
+							continue retrySameSess
+						}
+						if canPromoteFlash && !promotedFlash {
+							promotedFlash = true
+							continue retrySameSess
+						}
 					}
 					if !refreshedModelsForSess && isGeminiWebStaleModelErr(parseErr) {
 						refreshedModelsForSess = true
@@ -251,9 +264,15 @@ func (s *Server) executeGeminiWebTarget(
 					disablePrefixCache = true
 					continue retrySameSess
 				}
-				if !toolNudged && isGeminiWebToolRefusalErr(serr) {
-					toolNudged = true
-					continue retrySameSess
+				if isGeminiWebToolRefusalErr(serr) {
+					if !toolNudged {
+						toolNudged = true
+						continue retrySameSess
+					}
+					if canPromoteFlash && !promotedFlash {
+						promotedFlash = true
+						continue retrySameSess
+					}
 				}
 				if !refreshedModelsForSess && isGeminiWebStaleModelErr(serr) {
 					refreshedModelsForSess = true

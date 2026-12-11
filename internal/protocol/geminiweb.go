@@ -237,9 +237,9 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 			if len(gReq.ToolConfig.FunctionCallingConfig.AllowedFunctionNames) > 0 {
 				allowed = " Allowed tool(s): " + strings.Join(gReq.ToolConfig.FunctionCallingConfig.AllowedFunctionNames, ", ") + "."
 			}
-			reminder = "[Instructions Reminder]\nYou MUST call a tool now using <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> with valid JSON and every required field (do NOT say you lack local access — the host runtime executes it for you)." + allowed
+			reminder = "[Instructions Reminder]\nYou MUST call a tool now using `<tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call>` with valid JSON and every required field (do NOT say you lack local access — output ONLY the JSON action)." + allowed
 		} else {
-			reminder = "[Instructions Reminder]\nIf the user's request involves inspecting files, running commands, searching, or using any listed tool, DO NOT say you lack access to the local filesystem or IDE — the host orchestrator intercepts and executes <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> on the user's machine and returns `Tool result (...)` next turn. Output ONLY <tool_call>...</tool_call> (with every required field), otherwise answer in plain prose."
+			reminder = "[Instructions Reminder]\nIf the user's request involves inspecting files, running commands, searching, or using any listed tool, DO NOT say you lack access to the local filesystem or IDE — the host orchestrator intercepts and executes `<tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call>` on the user's machine and returns `Tool result (...)` next turn. Output ONLY `<tool_call>...</tool_call>` (with every required field), otherwise answer in plain prose."
 		}
 		sections = append(sections, reminder)
 	}
@@ -1136,7 +1136,15 @@ func ParseGeminiWebToolCalls(text string) (string, []gwToolCall) {
 		return cleaned, calls
 	}
 
-	// Fallback: trailing bare or markdown-fenced JSON tool object `{"name":"...","arguments":{...}}`.
+	// Fallback 1: unclosed `<tool_call>{...}` at EOF if model omitted closing tag.
+	if openIdx := strings.Index(text, "<tool_call>"); openIdx >= 0 {
+		rest := text[openIdx+len("<tool_call>"):]
+		if parsed := parseManyToolJSON(rest); len(parsed) > 0 {
+			return strings.TrimSpace(text[:openIdx]), parsed
+		}
+	}
+
+	// Fallback 2: trailing bare or markdown-fenced JSON tool object `{"name":"...","arguments":{...}}`.
 	trimmed := strings.TrimSpace(text)
 	fenceCleaned := trimmed
 	if strings.HasSuffix(fenceCleaned, "```") {
@@ -1403,14 +1411,23 @@ func IsGeminiWebToolAccessRefusal(text string) bool {
 		"cannot access your local",
 		"can't access your local",
 		"unable to access your local",
+		"cannot read file",
+		"can't read file",
+		"don't have access to file",
+		"do not have access to file",
 		"tôi không có quyền truy cập",
 		"không thể truy cập trực tiếp",
 		"không có quyền truy cập trực tiếp",
+		"không thể đọc trực tiếp",
 		"công cụ đọc file cục bộ",
 	} {
 		if strings.Contains(lower, phrase) {
 			return true
 		}
+	}
+	if (strings.Contains(lower, "cannot read") || strings.Contains(lower, "can't read")) &&
+		(strings.Contains(lower, "directly") || strings.Contains(lower, "filesystem") || strings.Contains(lower, "paste")) {
+		return true
 	}
 	return false
 }
