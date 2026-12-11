@@ -108,6 +108,65 @@ func TestGeminiWebErrorCode1037MapsTo429(t *testing.T) {
 	}
 }
 
+func TestGeminiWebPreparedPrefixAndRefusal(t *testing.T) {
+	req1 := &GeminiRequest{
+		SystemInstruction: &GeminiContent{Parts: []GeminiPart{{Text: "Be concise."}}},
+		Contents: []GeminiContent{{
+			Role:  "user",
+			Parts: []GeminiPart{{Text: "Remember token ALPHA99."}},
+		}},
+	}
+	prep1 := BuildGeminiWebPrepared(req1)
+	if prep1.SessionKey == "" || prep1.CanContinue {
+		t.Fatalf("expected non-empty SessionKey and CanContinue=false on turn 1: %+v", prep1)
+	}
+
+	metaArr := make([]any, 26)
+	metaArr[1] = []any{"c_123", "r_456"}
+	metaArr[4] = []any{[]any{"rc_789"}}
+	metaArr[25] = "ctx_token_abc"
+	gotMeta := extractGeminiWebResponseMeta(metaArr)
+	if len(gotMeta) < 10 || gotMeta[9] != "ctx_token_abc" || gotMeta[0] != "c_123" {
+		t.Fatalf("unexpected extracted response meta: %#v", gotMeta)
+	}
+
+	StoreGeminiWebPrefix("acc-1", "hdr-1", prep1, &GeminiWebStreamMeta{
+		Metadata:      gotMeta,
+		AssistantText: "Noted.",
+	})
+
+	req2 := &GeminiRequest{
+		SystemInstruction: &GeminiContent{Parts: []GeminiPart{{Text: "Be concise."}}},
+		Contents: []GeminiContent{
+			{Role: "user", Parts: []GeminiPart{{Text: "Remember token ALPHA99."}}},
+			{Role: "model", Parts: []GeminiPart{{Text: "Noted."}}},
+			{Role: "user", Parts: []GeminiPart{{Text: "What was the token?"}}},
+		},
+	}
+	prep2 := BuildGeminiWebPrepared(req2)
+	if prep2.SessionKey != prep1.SessionKey {
+		t.Fatalf("expected identical SessionKey across turns: %q != %q", prep2.SessionKey, prep1.SessionKey)
+	}
+	if !prep2.CanContinue || prep2.PrefixKey == "" {
+		t.Fatalf("expected CanContinue=true and non-empty PrefixKey on turn 2: %+v", prep2)
+	}
+	if strings.Contains(prep2.LastTurnPrompt, "ALPHA99") {
+		t.Fatalf("LastTurnPrompt should only contain the delta turn, got:\n%s", prep2.LastTurnPrompt)
+	}
+	entry, ok := LookupGeminiWebPrefix("acc-1", "hdr-1", prep2.PrefixKey)
+	if !ok || len(entry.Metadata) < 10 || entry.Metadata[9] != "ctx_token_abc" {
+		t.Fatalf("expected cached prefix hit with ctx_token_abc, got ok=%v entry=%+v", ok, entry)
+	}
+	DeleteGeminiWebPrefix("acc-1", "hdr-1", prep2.PrefixKey)
+	if _, ok := LookupGeminiWebPrefix("acc-1", "hdr-1", prep2.PrefixKey); ok {
+		t.Fatal("expected prefix cache entry to be deleted after eviction")
+	}
+
+	if !IsGeminiWebRefusal("I'm unable to help with that.") || IsGeminiWebRefusal("OK") {
+		t.Fatal("IsGeminiWebRefusal classification mismatch")
+	}
+}
+
 func itoaGW(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)

@@ -128,9 +128,14 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 
 	s.registerRoutes()
 	if updateCheckAutoStartEnabled() {
-		// Warm the update cache in the background so neither startup nor the
-		// overview endpoint ever blocks on GitHub.
+		// Warm the update cache and Gemini Web account sessions in the background
+		// so neither startup nor the first request blocks on cold init.
 		s.updateChecker.StartBackground(context.Background())
+		go func() {
+			pctx, pcancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer pcancel()
+			s.geminiWeb.PrewarmSessions(pctx)
+		}()
 	}
 	return s
 }
@@ -294,6 +299,8 @@ func (s *Server) registerRoutes() {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		}
 	}))
+	s.mux.HandleFunc("/api/v1/gemini-web/sync-models", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleGeminiWebSyncModels)))
+	s.mux.HandleFunc("/api/v1/gemini-web/check-models", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleGeminiWebCheckModels)))
 	s.mux.HandleFunc("/api/v1/gemini-web/usage", s.protectAdminAPI(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet, http.MethodPost:

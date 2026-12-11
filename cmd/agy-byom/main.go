@@ -124,7 +124,7 @@ Usage:
   agy-byom detect-local [--add] [--sync] [--json]    Detect local Ollama / LM Studio / vLLM / llama.cpp runtimes
   agy-byom test-tools --provider <id> [--model id]   Verify tool-calling compatibility for a provider model
   agy-byom chatgpt <login|import-codex|status|models|pool|enable|disable|reset-cooldown|use|logout>  Manage ChatGPT accounts, pool & models
-  agy-byom gemini-web <import-firefox|import|status|refresh|models|pool|enable|disable|remove>  Manage Gemini Web accounts, pool & models
+  agy-byom gemini-web <import-firefox|import|status|refresh|models|sync-models|check-models|pool|enable|disable|remove>  Manage Gemini Web accounts, pool & models
   agy-byom agy [--model <alias>] [agy args...]       Launch an isolated agy CLI session routed via agy-byom
   agy-byom sync-antigravity [--remove] [--unlock-orchestrator]  Sync models; optionally enable BYOM Orchestrator mode
   agy-byom status [--json]                                      Show live gateway status & metrics (JSON)

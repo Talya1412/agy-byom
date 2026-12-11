@@ -15,6 +15,7 @@ import (
 	"agy-byom/internal/antigravity"
 	"agy-byom/internal/auth"
 	"agy-byom/internal/config"
+	"agy-byom/internal/protocol"
 )
 
 func cmdGeminiWeb(args []string) error {
@@ -30,6 +31,9 @@ func cmdGeminiWeb(args []string) error {
 	noExpand := fs.Bool("no-expand", false, "Skip ListAccounts /u/{N}/ multi-account expansion")
 	addFlag := fs.Bool("add", false, "Add discovered Gemini Web models as a provider")
 	syncFlag := fs.Bool("sync", false, "Sync Antigravity after saving")
+	pruneFlag := fs.Bool("prune", false, "Remove upstream-deleted or broken models from config")
+	disableBroken := fs.Bool("disable-broken", false, "Disable models that refuse or fail probes during check-models")
+	noToolsFlag := fs.Bool("no-tools", false, "Skip tool-calling test during check-models")
 	strategyFlag := fs.String("strategy", "", "Pool strategy: round-robin or fill-first")
 	jsonOut := fs.Bool("json", false, "Emit JSON output")
 
@@ -124,6 +128,12 @@ func cmdGeminiWeb(args []string) error {
 			fmt.Printf("  - %s (%s)\n", m.ID, m.Name)
 		}
 		return nil
+
+	case "sync-models":
+		return runGeminiWebSyncModelsCLI(ctx, store, mgr, *pruneFlag, *syncFlag, *jsonOut)
+
+	case "check-models":
+		return runGeminiWebCheckModelsCLI(ctx, store, mgr, !*noToolsFlag, *disableBroken, *pruneFlag, *syncFlag, *jsonOut)
 
 	case "pool":
 		if strings.TrimSpace(*strategyFlag) == "" {
@@ -261,6 +271,341 @@ func printGeminiWebAccountsResult(accounts []auth.GeminiWebAccountSummary, jsonO
 	return nil
 }
 
+func runGeminiWebSyncModelsCLI(ctx context.Context, store *config.Store, mgr *auth.GeminiWebManager, prune, doSync, jsonOut bool) error {
+	if _, err := mgr.RefreshAll(ctx); err != nil {
+		return transferCLIError(jsonOut, err)
+	}
+	discovered := buildGeminiWebModelConfigs(mgr)
+	discMap := make(map[string]config.ModelConfig, len(discovered))
+	for _, m := range discovered {
+		discMap[m.ID] = m
+	}
+
+	cfg := store.Get()
+	var added, removed []string
+	changed := false
+	foundProv := false
+	for i := range cfg.Providers {
+		p := &cfg.Providers[i]
+		if p.API != "gemini-web" {
+			continue
+		}
+		foundProv = true
+		have := make(map[string]bool, len(p.Models))
+		for _, m := range p.Models {
+			have[m.ID] = true
+		}
+		if len(discovered) > 0 {
+			kept := make([]config.ModelConfig, 0, len(p.Models)+len(discovered))
+			for _, m := range p.Models {
+				if _, ok := discMap[m.ID]; ok || m.ID == "gemini-auto" {
+					kept = append(kept, m)
+					continue
+				}
+				removed = append(removed, m.ID)
+				if prune {
+					changed = true
+					continue
+				}
+				if m.Enabled {
+					m.Enabled = false
+					changed = true
+				}
+				kept = append(kept, m)
+			}
+			for _, spec := range discovered {
+				if !have[spec.ID] {
+					kept = append(kept, spec)
+					added = append(added, spec.ID)
+					changed = true
+				}
+			}
+			p.Models = kept
+		}
+	}
+	if !foundProv && len(discovered) > 0 {
+		if err := addGeminiWebProvider(store, mgr, doSync); err != nil {
+			return transferCLIError(jsonOut, err)
+		}
+		for _, m := range discovered {
+			added = append(added, m.ID)
+		}
+		changed = true
+	} else if changed {
+		if err := store.Save(cfg); err != nil {
+			return transferCLIError(jsonOut, err)
+		}
+		notifyGatewayReload(store.Get())
+		if doSync {
+			if _, err := antigravity.ApplySync(store.Get()); err != nil {
+				return transferCLIError(jsonOut, err)
+			}
+		}
+	}
+
+	if jsonOut {
+		b, _ := json.MarshalIndent(map[string]any{
+			"ok":            true,
+			"discovered":    len(discovered),
+			"added":         added,
+			"removed":       removed,
+			"pruned":        prune,
+			"updatedConfig": changed,
+			"models":        discovered,
+		}, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+	fmt.Printf("Synced %d Gemini Web model(s) (added=%d, removed=%d, configUpdated=%v)\n", len(discovered), len(added), len(removed), changed)
+	for _, m := range discovered {
+		fmt.Printf("  - %s (%s)\n", m.ID, m.Name)
+	}
+	return nil
+}
+
+func runGeminiWebCheckModelsCLI(ctx context.Context, store *config.Store, mgr *auth.GeminiWebManager, testTools, disableBroken, prune, doSync, jsonOut bool) error {
+	cfg := store.Get()
+	var candidates []string
+	seen := make(map[string]bool)
+	addCand := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			candidates = append(candidates, id)
+		}
+	}
+	for _, p := range cfg.Providers {
+		if p.API == "gemini-web" {
+			for _, m := range p.Models {
+				if m.Enabled {
+					addCand(m.ID)
+				}
+			}
+		}
+	}
+	for _, dm := range mgr.ListDiscoveredModels() {
+		if dm.Name != "" {
+			addCand(dm.Name)
+		} else {
+			addCand(dm.ModelID)
+		}
+	}
+	if len(candidates) == 0 {
+		return transferCLIError(jsonOut, errors.New("no Gemini Web models found to check"))
+	}
+
+	type cliCheckResult struct {
+		ModelID    string `json:"modelId"`
+		Status     string `json:"status"`
+		OK         bool   `json:"ok"`
+		ToolCalled bool   `json:"toolCalled"`
+		LatencyMs  int64  `json:"latencyMs"`
+		Reply      string `json:"reply,omitempty"`
+		Error      string `json:"error,omitempty"`
+	}
+
+	probeModel := func(modelID string, gReq *protocol.GeminiRequest) (*protocol.GeminiResponse, int64, error) {
+		start := time.Now()
+		prep := protocol.BuildGeminiWebPrepared(gReq)
+		tried := make(map[string]bool)
+		var lastErr error
+		for attempt := 0; attempt < 6; attempt++ {
+			sess, err := mgr.AcquireSession(ctx, tried)
+			if err != nil {
+				if lastErr != nil {
+					return nil, time.Since(start).Milliseconds(), lastErr
+				}
+				return nil, time.Since(start).Milliseconds(), err
+			}
+			tried[sess.AccountID] = true
+			gwModel := sess.ResolveModel(modelID)
+			res, err := protocol.SendGeminiWebGenerate(ctx, sess, gwModel, prep.Prompt, nil, false)
+			if err != nil {
+				lastErr = err
+				mgr.MarkFailure(sess.AccountID, 502, err.Error())
+				continue
+			}
+			aResp, perr := protocol.GeminiWebStreamToAnthropic(ctx, res.Body, modelID, false, prep.HasTools, prep.InputTokens)
+			_ = res.Body.Close()
+			if perr != nil {
+				lastErr = perr
+				mgr.MarkFailure(sess.AccountID, 502, perr.Error())
+				continue
+			}
+			mgr.MarkSuccess(sess.AccountID)
+			gResp, _ := protocol.AnthropicUnaryToGemini(aResp, modelID, protocol.NewToolResponseContext(gReq))
+			return gResp, time.Since(start).Milliseconds(), nil
+		}
+		if lastErr == nil {
+			lastErr = errors.New("all accounts failed")
+		}
+		return nil, time.Since(start).Milliseconds(), lastErr
+	}
+
+	results := make([]cliCheckResult, 0, len(candidates))
+	brokenSet := make(map[string]bool)
+	for _, mid := range candidates {
+		res := cliCheckResult{ModelID: mid}
+		gResp, latMs, err := probeModel(mid, &protocol.GeminiRequest{Contents: []protocol.GeminiContent{{
+			Role:  "user",
+			Parts: []protocol.GeminiPart{{Text: "Reply with exactly: OK"}},
+		}}})
+		res.LatencyMs = latMs
+		if err != nil {
+			res.Status = "error"
+			res.Error = err.Error()
+			brokenSet[mid] = true
+			results = append(results, res)
+			continue
+		}
+		var replySb strings.Builder
+		if gResp != nil {
+			for _, c := range gResp.Candidates {
+				if c.Content != nil {
+					for _, p := range c.Content.Parts {
+						replySb.WriteString(p.Text)
+					}
+				}
+			}
+		}
+		replyText := strings.TrimSpace(replySb.String())
+		if len(replyText) > 100 {
+			res.Reply = replyText[:100] + "..."
+		} else {
+			res.Reply = replyText
+		}
+		if protocol.IsGeminiWebRefusal(replyText) {
+			res.Status = "refused"
+			res.Error = "upstream refusal: " + res.Reply
+			brokenSet[mid] = true
+			results = append(results, res)
+			continue
+		}
+		if !strings.Contains(strings.ToLower(replyText), "ok") {
+			res.Status = "error"
+			res.Error = "unexpected probe reply: " + res.Reply
+			brokenSet[mid] = true
+			results = append(results, res)
+			continue
+		}
+		res.OK = true
+		if !testTools {
+			res.Status = "working"
+			results = append(results, res)
+			continue
+		}
+		tResp, tLatMs, terr := probeModel(mid, &protocol.GeminiRequest{
+			Tools: []protocol.GeminiTool{{
+				FunctionDeclarations: []protocol.GeminiFunctionDeclaration{{
+					Name:        "ping_check",
+					Description: "Echo back a short status check message.",
+					Parameters: map[string]any{
+						"type":       "object",
+						"properties": map[string]any{"message": map[string]any{"type": "string"}},
+						"required":   []string{"message"},
+					},
+				}},
+			}},
+			ToolConfig: &protocol.GeminiToolConfig{
+				FunctionCallingConfig: &protocol.GeminiFunctionCallingConfig{
+					Mode:                 "ANY",
+					AllowedFunctionNames: []string{"ping_check"},
+				},
+			},
+			Contents: []protocol.GeminiContent{{
+				Role:  "user",
+				Parts: []protocol.GeminiPart{{Text: "Call the ping_check tool with message \"ok\"."}},
+			}},
+		})
+		res.LatencyMs += tLatMs
+		toolCalled := false
+		if terr == nil && tResp != nil {
+			for _, c := range tResp.Candidates {
+				if c.Content != nil {
+					for _, p := range c.Content.Parts {
+						if p.FunctionCall != nil {
+							toolCalled = true
+							break
+						}
+					}
+				}
+			}
+		}
+		res.ToolCalled = toolCalled
+		if toolCalled {
+			res.Status = "working"
+		} else {
+			res.Status = "chat_only"
+			if terr != nil {
+				res.Error = "chat OK; tool failed: " + terr.Error()
+			}
+		}
+		results = append(results, res)
+	}
+
+	var disabled []string
+	changed := false
+	if (disableBroken || prune) && len(brokenSet) > 0 {
+		for i := range cfg.Providers {
+			p := &cfg.Providers[i]
+			if p.API != "gemini-web" {
+				continue
+			}
+			kept := make([]config.ModelConfig, 0, len(p.Models))
+			for _, m := range p.Models {
+				if !brokenSet[m.ID] {
+					kept = append(kept, m)
+					continue
+				}
+				disabled = append(disabled, m.ID)
+				if prune {
+					changed = true
+					continue
+				}
+				if m.Enabled {
+					m.Enabled = false
+					changed = true
+				}
+				kept = append(kept, m)
+			}
+			p.Models = kept
+		}
+		if changed {
+			if err := store.Save(cfg); err != nil {
+				return transferCLIError(jsonOut, err)
+			}
+			notifyGatewayReload(store.Get())
+			if doSync {
+				if _, err := antigravity.ApplySync(store.Get()); err != nil {
+					return transferCLIError(jsonOut, err)
+				}
+			}
+		}
+	}
+
+	if jsonOut {
+		b, _ := json.MarshalIndent(map[string]any{
+			"ok":            true,
+			"results":       results,
+			"disabled":      disabled,
+			"updatedConfig": changed,
+		}, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+	for _, r := range results {
+		extra := ""
+		if r.Error != "" {
+			extra = "  (" + r.Error + ")"
+		}
+		fmt.Printf("  %-26s  %-9s  tools=%-5v  %4dms%s\n", r.ModelID, r.Status, r.ToolCalled, r.LatencyMs, extra)
+	}
+	if len(disabled) > 0 {
+		fmt.Printf("Updated config for broken model(s): %s\n", strings.Join(disabled, ", "))
+	}
+	return nil
+}
+
 func printGeminiWebUsage() {
 	fmt.Print(`Manage Gemini Web accounts (Firefox auto-import / Cookie JSON) and multi-account pool:
 
@@ -269,6 +614,8 @@ func printGeminiWebUsage() {
   agy-byom gemini-web status [--json]
   agy-byom gemini-web refresh [--json]
   agy-byom gemini-web models [--add] [--sync] [--json]
+  agy-byom gemini-web sync-models [--prune] [--sync] [--json]
+  agy-byom gemini-web check-models [--disable-broken] [--prune] [--no-tools] [--sync] [--json]
   agy-byom gemini-web pool [--strategy round-robin|fill-first] [--json]
   agy-byom gemini-web enable|disable|remove --account <id> [--json]
   agy-byom gemini-web reset-cooldown [--json]

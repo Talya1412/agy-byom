@@ -325,6 +325,59 @@ func TestPureGoRealFirefoxDBIfPresent(t *testing.T) {
 	t.Logf("pure-Go SQLite+WAL reader extracted %d Google cookies from real Firefox DB", len(cookies))
 }
 
+func TestGeminiWebResolveCapabilityFamilyAndStickyAffinity(t *testing.T) {
+	sess := &GeminiWebSession{
+		AccountID: "acc-0",
+		Models: []GeminiWebModel{
+			{ModelID: "new_pro_hex", Name: "gemini-3.5-pro", DisplayName: "Gemini 3.5 Pro", ModelNumber: 3},
+			{ModelID: "new_flash_hex", Name: "gemini-3.5-flash", DisplayName: "Gemini 3.5 Flash", ModelNumber: 1},
+		},
+	}
+	// Exact alias retired -> falls back to matching capability family rather than hardcoded dead hex IDs!
+	if got := sess.ResolveModel("gemini-3.0-pro"); got.ModelID != "new_pro_hex" {
+		t.Fatalf("expected gemini-3.0-pro to fall back to pro family new_pro_hex, got %+v", got)
+	}
+	if got := sess.ResolveModel("gemini-3.0-flash"); got.ModelID != "new_flash_hex" {
+		t.Fatalf("expected gemini-3.0-flash to fall back to flash family new_flash_hex, got %+v", got)
+	}
+	// Unrecognized name still falls back dynamically to first discovered model instead of stale dead hex.
+	if got := sess.ResolveModel("gemini-future"); got.ModelID != "new_pro_hex" {
+		t.Fatalf("expected dynamic first discovered fallback new_pro_hex, got %+v", got)
+	}
+
+	storePath := filepath.Join(t.TempDir(), "gemini_web_accounts.json")
+	mgr := NewGeminiWebManager(storePath)
+	mgr.SetTransport(rtFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.Contains(r.URL.Host, "accounts.google.com"):
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(")]}'\n" + `["gaia.l.a.r",[["gaia.l.a",1,"U0","u0@gmail.com","",0,0,0,null,1],["gaia.l.a",1,"U1","u1@gmail.com","",0,0,0,null,1]]]`)), Header: make(http.Header), Request: r}, nil
+		case strings.Contains(r.URL.Host, "gemini.google.com") && strings.HasSuffix(r.URL.Path, "/app"):
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`<script>"SNlM0e":"AT_AFF","cfb2h":"b","FdrFJe":"1","TuX5cc":"en","qKIAYe":"feeds/x"</script>`)), Header: make(http.Header), Request: r}, nil
+		default:
+			arr := make([]any, 18)
+			arr[15] = []any{[]any{"hex1", "Pro", "Pro", nil, nil, nil, nil, nil, nil, 3, "Pro", "Gemini Pro", "Desc"}}
+			innerBytes, _ := json.Marshal(arr)
+			outerBytes, _ := json.Marshal([]any{[]any{"wrb.fr", "otAQ7b", string(innerBytes)}})
+			payload := ")]}'\n" + itoa(len(utf16.Encode([]rune("\n"+string(outerBytes))))) + "\n" + string(outerBytes)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload)), Header: make(http.Header), Request: r}, nil
+		}
+	}))
+	if _, err := mgr.ImportCookies(context.Background(), []byte(`[{"name":"__Secure-1PSID","value":"S1","domain":".google.com"}]`), "json", "A", true); err != nil {
+		t.Fatal(err)
+	}
+	sA, err := mgr.AcquireSessionForKey(context.Background(), "conv-hash-123", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sB, err := mgr.AcquireSessionForKey(context.Background(), "conv-hash-123", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sA.AccountID != sB.AccountID {
+		t.Fatalf("expected sticky affinity to return %s for same sessionKey, got %s", sA.AccountID, sB.AccountID)
+	}
+}
+
 func itoa(n int) string {
 	if n == 0 {
 		return "0"

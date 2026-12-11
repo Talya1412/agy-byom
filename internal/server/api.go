@@ -1203,6 +1203,23 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "providerId": prov.ID, "modelId": modelID, "statusCode": statusCode, "latencyMs": latencyMs, "error": perr.Error()})
 			return
 		}
+		replyText := strings.TrimSpace(extractGeminiResponseText(gResp))
+		if protocol.IsGeminiWebRefusal(replyText) {
+			snippet := replyText
+			if len(snippet) > 120 {
+				snippet = snippet[:120] + "..."
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "providerId": prov.ID, "modelId": modelID, "statusCode": statusCode, "latencyMs": latencyMs, "error": "model returned Google refusal instead of answering probe: " + snippet})
+			return
+		}
+		if !strings.Contains(strings.ToLower(replyText), "ok") {
+			snippet := replyText
+			if len(snippet) > 120 {
+				snippet = snippet[:120] + "..."
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "providerId": prov.ID, "modelId": modelID, "statusCode": statusCode, "latencyMs": latencyMs, "error": "model did not echo expected OK token: " + snippet})
+			return
+		}
 		var responseID string
 		if gResp != nil {
 			responseID = gResp.ResponseID

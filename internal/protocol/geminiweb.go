@@ -59,13 +59,28 @@ type GeminiWebAttachment struct {
 	Filename string
 }
 
-// GeminiWebPreparedRequest holds the flattened prompt and optional image attachments.
+// GeminiWebPreparedRequest holds the flattened prompt, continuation keys, and optional image attachments.
 type GeminiWebPreparedRequest struct {
-	Prompt      string
-	HasTools    bool
-	ToolNames   []string
-	Attachments []GeminiWebAttachment
-	InputTokens int
+	Prompt              string
+	LastTurnPrompt      string
+	TranscriptBase      string
+	SessionKey          string
+	PrefixKey           string
+	PrefixTokens        int
+	CanContinue         bool
+	HasTools            bool
+	ToolNames           []string
+	Attachments         []GeminiWebAttachment
+	LastTurnAttachments []GeminiWebAttachment
+	InputTokens         int
+}
+
+// GeminiWebStreamMeta captures stateful continuation metadata and normalized output
+// so subsequent turns can reuse cached conversation prefixes cleanly.
+type GeminiWebStreamMeta struct {
+	Metadata      []any
+	AssistantText string
+	ToolCalls     []gwToolCall
 }
 
 // GeminiWebStreamChunk is one parsed delta emitted by Gemini Web StreamGenerate.
@@ -76,7 +91,8 @@ type GeminiWebStreamChunk struct {
 }
 
 // BuildGeminiWebPrepared converts an incoming Antigravity GeminiRequest into a flat
-// prompt (with compacted tool instructions + conversation history) and decoded images.
+// prompt (with memoized tool instructions + conversation history), stateful continuation
+// prefix hashes, and decoded images.
 func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 	var tools []GeminiFunctionDeclaration
 	for _, td := range gReq.Tools {
@@ -87,7 +103,8 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 		toolNames = append(toolNames, fn.Name)
 	}
 
-	var sections []string
+	var prefixStatic []string
+	var sysText string
 	sysInst := gReq.SystemInstruction
 	if sysInst == nil {
 		sysInst = gReq.SystemInstSnake
@@ -100,23 +117,33 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 			}
 		}
 		if len(sysParts) > 0 {
-			sections = append(sections, "[System Instruction]\n"+strings.Join(sysParts, "\n"))
+			sysText = strings.Join(sysParts, "\n")
+			prefixStatic = append(prefixStatic, "[System Instruction]\n"+sysText)
 		}
 	}
 
 	if len(tools) > 0 {
-		sections = append(sections, buildGeminiWebToolPrompt(tools))
+		prefixStatic = append(prefixStatic, buildGeminiWebToolPrompt(tools))
 	}
 
-	var attachments []GeminiWebAttachment
-	for _, c := range gReq.Contents {
-		role := strings.ToLower(strings.TrimSpace(c.Role))
-		if role == "model" {
+	var (
+		sections            = append([]string(nil), prefixStatic...)
+		attachments         []GeminiWebAttachment
+		lastTurnAttachments []GeminiWebAttachment
+		firstUserSection    string
+		priorTurns          []string
+		lastTurnSection     string
+		lastTurnIsUser      bool
+	)
+	for idx, c := range gReq.Contents {
+		isLast := idx == len(gReq.Contents)-1
+		rawRole := strings.ToLower(strings.TrimSpace(c.Role))
+		role := "User"
+		if rawRole == "model" {
 			role = "Assistant"
-		} else {
-			role = "User"
 		}
 		var turnText []string
+		var turnAtts []GeminiWebAttachment
 		for _, p := range c.Parts {
 			if p.Thought {
 				continue
@@ -137,11 +164,12 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 					}
 					if rp.InlineData != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(rp.InlineData.MimeType)), "image/") {
 						if raw, err := base64.StdEncoding.DecodeString(rp.InlineData.Data); err == nil && len(raw) > 0 {
-							attachments = append(attachments, GeminiWebAttachment{
+							att := GeminiWebAttachment{
 								MimeType: strings.ToLower(strings.TrimSpace(rp.InlineData.MimeType)),
 								Data:     raw,
-								Filename: fmt.Sprintf("tool_img_%d.png", len(attachments)+1),
-							})
+								Filename: fmt.Sprintf("tool_img_%d.png", len(attachments)+len(turnAtts)+1),
+							}
+							turnAtts = append(turnAtts, att)
 						}
 					}
 				}
@@ -164,10 +192,10 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 						case "image/gif":
 							ext = ".gif"
 						}
-						attachments = append(attachments, GeminiWebAttachment{
+						turnAtts = append(turnAtts, GeminiWebAttachment{
 							MimeType: mime,
 							Data:     raw,
-							Filename: fmt.Sprintf("image_%d%s", len(attachments)+1, ext),
+							Filename: fmt.Sprintf("image_%d%s", len(attachments)+len(turnAtts)+1, ext),
 						})
 					}
 				} else {
@@ -175,11 +203,28 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 				}
 			}
 		}
+		attachments = append(attachments, turnAtts...)
+		if isLast {
+			lastTurnAttachments = append(lastTurnAttachments, turnAtts...)
+			lastTurnIsUser = role == "User"
+		}
 		if len(turnText) > 0 {
-			sections = append(sections, fmt.Sprintf("[%s]\n%s", role, strings.Join(turnText, "\n")))
+			sec := fmt.Sprintf("[%s]\n%s", role, strings.Join(turnText, "\n"))
+			if firstUserSection == "" && role == "User" {
+				firstUserSection = sec
+			}
+			if isLast {
+				lastTurnSection = sec
+			} else {
+				priorTurns = append(priorTurns, sec)
+			}
+			sections = append(sections, sec)
 		}
 	}
 
+	transcriptBase := compactOldToolSections(strings.Join(sections, "\n\n"))
+
+	var reminder string
 	if len(tools) > 0 {
 		forceTool := gReq.ToolConfig != nil && gReq.ToolConfig.FunctionCallingConfig != nil && strings.EqualFold(gReq.ToolConfig.FunctionCallingConfig.Mode, "ANY")
 		if forceTool {
@@ -187,23 +232,75 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 			if len(gReq.ToolConfig.FunctionCallingConfig.AllowedFunctionNames) > 0 {
 				allowed = " Allowed tool(s): " + strings.Join(gReq.ToolConfig.FunctionCallingConfig.AllowedFunctionNames, ", ") + "."
 			}
-			sections = append(sections, "[Instructions Reminder]\nYou MUST call a tool using <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> with every required field right now."+allowed)
+			reminder = "[Instructions Reminder]\nYou MUST call a tool using <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> with every required field right now." + allowed
 		} else {
-			sections = append(sections, "[Instructions Reminder]\nIf you need to call a tool, output ONLY <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> (with every required field). Otherwise answer normally.")
+			reminder = "[Instructions Reminder]\nIf you need to call a tool, output ONLY <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> (with every required field). Otherwise answer normally."
 		}
+		sections = append(sections, reminder)
 	}
 
 	prompt := compactOldToolSections(strings.Join(sections, "\n\n"))
+
+	// Session key stays stable for an entire conversation (system + tools + first user turn)
+	// so pooled accounts maintain sticky affinity even across multi-turn growth.
+	sessionKey := sha256HexString(sysText + "\x00" + strings.Join(toolNames, ",") + "\x00" + firstUserSection)
+
+	var (
+		prefixKey      string
+		prefixTokens   int
+		lastTurnPrompt string
+		canContinue    bool
+	)
+	if len(gReq.Contents) >= 2 && lastTurnIsUser && strings.TrimSpace(lastTurnSection) != "" {
+		prefixSections := append([]string(nil), prefixStatic...)
+		prefixSections = append(prefixSections, priorTurns...)
+		prefixRaw := compactOldToolSections(strings.Join(prefixSections, "\n\n"))
+		prefixKey = sha256HexString(prefixRaw)
+		prefixTokens = max(1, len(prefixRaw)/4)
+		lastTurnPrompt = lastTurnSection
+		if reminder != "" {
+			lastTurnPrompt += "\n\n" + reminder
+		}
+		canContinue = true
+	}
+
 	return GeminiWebPreparedRequest{
-		Prompt:      prompt,
-		HasTools:    len(tools) > 0,
-		ToolNames:   toolNames,
-		Attachments: attachments,
-		InputTokens: max(1, len(prompt)/4),
+		Prompt:              prompt,
+		LastTurnPrompt:      lastTurnPrompt,
+		TranscriptBase:      transcriptBase,
+		SessionKey:          sessionKey,
+		PrefixKey:           prefixKey,
+		PrefixTokens:        prefixTokens,
+		CanContinue:         canContinue,
+		HasTools:            len(tools) > 0,
+		ToolNames:           toolNames,
+		Attachments:         attachments,
+		LastTurnAttachments: lastTurnAttachments,
+		InputTokens:         max(1, len(prompt)/4),
 	}
 }
 
+type gwToolPromptEntry struct {
+	prompt    string
+	expiresAt time.Time
+}
+
+var (
+	gwToolPromptMu    sync.RWMutex
+	gwToolPromptCache = make(map[string]gwToolPromptEntry)
+)
+
 func buildGeminiWebToolPrompt(tools []GeminiFunctionDeclaration) string {
+	rawKey, _ := json.Marshal(tools)
+	key := sha256HexBytes(rawKey)
+	now := time.Now()
+	gwToolPromptMu.RLock()
+	if cached, ok := gwToolPromptCache[key]; ok && now.Before(cached.expiresAt) {
+		gwToolPromptMu.RUnlock()
+		return cached.prompt
+	}
+	gwToolPromptMu.RUnlock()
+
 	var sb strings.Builder
 	sb.WriteString("[Available Tools]\nYou have access to the following tools. To invoke a tool, emit `<tool_call>{\"name\":\"<tool_name>\",\"arguments\":{...}}</tool_call>` with valid JSON matching the schema and every required parameter (escape Windows backslashes as `\\\\`). Wait for the tool result before continuing.\n\n")
 	for _, fn := range tools {
@@ -221,7 +318,22 @@ func buildGeminiWebToolPrompt(tools []GeminiFunctionDeclaration) string {
 		sb.Write(compacted)
 		sb.WriteByte('\n')
 	}
-	return sb.String()
+	res := sb.String()
+
+	gwToolPromptMu.Lock()
+	if len(gwToolPromptCache) > 128 {
+		for k, v := range gwToolPromptCache {
+			if now.After(v.expiresAt) {
+				delete(gwToolPromptCache, k)
+			}
+		}
+		if len(gwToolPromptCache) > 128 {
+			clear(gwToolPromptCache)
+		}
+	}
+	gwToolPromptCache[key] = gwToolPromptEntry{prompt: res, expiresAt: now.Add(30 * time.Minute)}
+	gwToolPromptMu.Unlock()
+	return res
 }
 
 func compactJSONSchemaMap(schema map[string]any) []byte {
@@ -375,7 +487,7 @@ func UploadGeminiWebAttachments(ctx context.Context, sess *auth.GeminiWebSession
 	return out, nil
 }
 
-// SendGeminiWebGenerate opens a StreamGenerate request against gemini.google.com.
+// SendGeminiWebGenerate opens a stateless temporary StreamGenerate request against gemini.google.com.
 func SendGeminiWebGenerate(
 	ctx context.Context,
 	sess *auth.GeminiWebSession,
@@ -384,13 +496,36 @@ func SendGeminiWebGenerate(
 	reqFiles []any,
 	extendedThinking bool,
 ) (*http.Response, error) {
+	return SendGeminiWebGenerateWithMeta(ctx, sess, model, prompt, reqFiles, extendedThinking, nil)
+}
+
+// SendGeminiWebGenerateWithMeta opens a StreamGenerate request, passing optional cached
+// conversation metadata (`partJSON[1]` or `[nil*9, partJSON[25]]`) to resume server context.
+func SendGeminiWebGenerateWithMeta(
+	ctx context.Context,
+	sess *auth.GeminiWebSession,
+	model auth.GeminiWebModel,
+	prompt string,
+	reqFiles []any,
+	extendedThinking bool,
+	chatMetadata []any,
+) (*http.Response, error) {
 	uuidVal := newGWRandomUUID()
+
+	meta := []any{"", "", "", nil, nil, nil, nil, nil, nil, ""}
+	if len(chatMetadata) >= 10 {
+		meta = chatMetadata
+	} else if len(chatMetadata) >= 3 {
+		meta[0] = chatMetadata[0]
+		meta[1] = chatMetadata[1]
+		meta[2] = chatMetadata[2]
+	}
 
 	msgContent := []any{prompt, 0, nil, reqFiles, nil, nil, 0}
 	inner := make([]any, 81)
 	inner[0] = msgContent
 	inner[1] = []string{sess.Language}
-	inner[2] = []any{"", "", "", nil, nil, nil, nil, nil, nil, ""}
+	inner[2] = meta
 	inner[6] = []int{1}
 	inner[7] = 1
 	inner[10] = 1
@@ -480,6 +615,21 @@ func GeminiWebStreamToAnthropicSSE(
 	thinkingEnabled bool,
 	hasTools bool,
 	inputTokens int,
+) error {
+	return GeminiWebStreamToAnthropicSSEWithMeta(ctx, body, pw, modelID, thinkingEnabled, hasTools, inputTokens, nil)
+}
+
+// GeminiWebStreamToAnthropicSSEWithMeta streams Anthropic SSE events and records stateful
+// continuation metadata in meta if non-nil.
+func GeminiWebStreamToAnthropicSSEWithMeta(
+	ctx context.Context,
+	body io.Reader,
+	pw io.Writer,
+	modelID string,
+	thinkingEnabled bool,
+	hasTools bool,
+	inputTokens int,
+	meta *GeminiWebStreamMeta,
 ) error {
 	var (
 		parser          auth.GeminiFrameParser
@@ -603,6 +753,11 @@ func GeminiWebStreamToAnthropicSSE(
 				if json.Unmarshal([]byte(innerStr), &partJSON) != nil {
 					continue
 				}
+				if meta != nil {
+					if nextMeta := extractGeminiWebResponseMeta(partJSON); len(nextMeta) > 0 {
+						meta.Metadata = nextMeta
+					}
+				}
 				cands, _ := auth.JSPBNested(partJSON, 4).([]any)
 				if len(cands) == 0 {
 					continue
@@ -655,10 +810,12 @@ func GeminiWebStreamToAnthropicSSE(
 	fullText := accumText.String()
 	var parsedCalls []gwToolCall
 	cleanTail := pendingTextTail.String()
+	cleanAssistantText := fullText
 	if hasTools {
 		cleaned, calls := ParseGeminiWebToolCalls(fullText)
 		if len(calls) > 0 {
 			parsedCalls = calls
+			cleanAssistantText = cleaned
 			// Compute whatever leading clean prose wasn't already streamed out.
 			if strings.HasPrefix(cleaned, sentText.String()) {
 				cleanTail = cleaned[len(sentText.String()):]
@@ -666,6 +823,10 @@ func GeminiWebStreamToAnthropicSSE(
 				cleanTail = ""
 			}
 		}
+	}
+	if meta != nil {
+		meta.AssistantText = cleanAssistantText
+		meta.ToolCalls = parsedCalls
 	}
 	if cleanTail != "" {
 		if err := emitTextChunk(cleanTail); err != nil {
@@ -743,6 +904,20 @@ func GeminiWebStreamToAnthropic(
 	hasTools bool,
 	inputTokens int,
 ) (*AnthropicResponse, error) {
+	return GeminiWebStreamToAnthropicWithMeta(ctx, body, modelID, thinkingEnabled, hasTools, inputTokens, nil)
+}
+
+// GeminiWebStreamToAnthropicWithMeta decodes the full StreamGenerate response into an
+// AnthropicResponse and records stateful continuation metadata in meta if non-nil.
+func GeminiWebStreamToAnthropicWithMeta(
+	ctx context.Context,
+	body io.Reader,
+	modelID string,
+	thinkingEnabled bool,
+	hasTools bool,
+	inputTokens int,
+	meta *GeminiWebStreamMeta,
+) (*AnthropicResponse, error) {
 	var (
 		parser      auth.GeminiFrameParser
 		lastText    string
@@ -770,6 +945,11 @@ func GeminiWebStreamToAnthropic(
 				var partJSON []any
 				if json.Unmarshal([]byte(innerStr), &partJSON) != nil {
 					continue
+				}
+				if meta != nil {
+					if nextMeta := extractGeminiWebResponseMeta(partJSON); len(nextMeta) > 0 {
+						meta.Metadata = nextMeta
+					}
 				}
 				cands, _ := auth.JSPBNested(partJSON, 4).([]any)
 				if len(cands) == 0 {
@@ -802,9 +982,11 @@ func GeminiWebStreamToAnthropic(
 	}
 	cleanText := lastText
 	stopReason := "end_turn"
+	var parsedCalls []gwToolCall
 	if hasTools {
 		cleaned, calls := ParseGeminiWebToolCalls(lastText)
 		if len(calls) > 0 {
+			parsedCalls = calls
 			cleanText = cleaned
 			stopReason = "tool_use"
 			if cleanText != "" {
@@ -822,6 +1004,10 @@ func GeminiWebStreamToAnthropic(
 	}
 	if len(blocks) == 0 || (stopReason == "end_turn" && cleanText != "") {
 		blocks = append(blocks, AnthropicContentBlock{Type: "text", Text: cleanText})
+	}
+	if meta != nil {
+		meta.AssistantText = cleanText
+		meta.ToolCalls = parsedCalls
 	}
 
 	return &AnthropicResponse{
@@ -1011,6 +1197,140 @@ func newGWRandomUUID() string {
 		0x8000|uint16(time.Now().UnixNano()&0x3fff),
 		uint64(time.Now().UnixNano()&0xffffffffffff),
 	))
+}
+
+func sha256HexString(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func sha256HexBytes(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// extractGeminiWebResponseMeta extracts temporary-chat context tokens (`partJSON[25]`) and/or
+// conversation IDs (`partJSON[1]` = [cid, rid, rcid]) from a StreamGenerate frame payload.
+func extractGeminiWebResponseMeta(partJSON []any) []any {
+	ctxStr := auth.JSPBString(partJSON, 25)
+	cid := auth.JSPBString(partJSON, 1, 0)
+	rid := auth.JSPBString(partJSON, 1, 1)
+	var rcid string
+	if cands, ok := auth.JSPBNested(partJSON, 4).([]any); ok && len(cands) > 0 {
+		rcid = auth.JSPBString(cands[0], 0)
+	}
+	if ctxStr == "" && cid == "" && rid == "" {
+		return nil
+	}
+	return []any{cid, rid, rcid, nil, nil, nil, nil, nil, nil, ctxStr}
+}
+
+// GeminiWebPrefixEntry stores server-side Gemini Web conversation continuation metadata
+// keyed by (accountID, modelID, canonical prefix SHA-256).
+type GeminiWebPrefixEntry struct {
+	Metadata     []any
+	PrefixTokens int
+	ExpiresAt    time.Time
+}
+
+var (
+	gwPrefixCacheMu sync.RWMutex
+	gwPrefixCache   = make(map[string]GeminiWebPrefixEntry)
+)
+
+const gwPrefixCacheTTL = 25 * time.Minute
+
+func gwPrefixCacheKey(accountID, modelID, prefixKey string) string {
+	return accountID + "|" + modelID + "|" + prefixKey
+}
+
+// LookupGeminiWebPrefix returns cached server-side continuation metadata if still valid.
+func LookupGeminiWebPrefix(accountID, modelID, prefixKey string) (GeminiWebPrefixEntry, bool) {
+	if accountID == "" || modelID == "" || prefixKey == "" {
+		return GeminiWebPrefixEntry{}, false
+	}
+	now := time.Now()
+	gwPrefixCacheMu.RLock()
+	entry, ok := gwPrefixCache[gwPrefixCacheKey(accountID, modelID, prefixKey)]
+	gwPrefixCacheMu.RUnlock()
+	if !ok || !now.Before(entry.ExpiresAt) || len(entry.Metadata) == 0 {
+		return GeminiWebPrefixEntry{}, false
+	}
+	return entry, true
+}
+
+// DeleteGeminiWebPrefix evicts an entry after an upstream continuation error.
+func DeleteGeminiWebPrefix(accountID, modelID, prefixKey string) {
+	if accountID == "" || modelID == "" || prefixKey == "" {
+		return
+	}
+	gwPrefixCacheMu.Lock()
+	delete(gwPrefixCache, gwPrefixCacheKey(accountID, modelID, prefixKey))
+	gwPrefixCacheMu.Unlock()
+}
+
+// StoreGeminiWebPrefix saves continuation metadata for the next turn's extended prefix.
+func StoreGeminiWebPrefix(accountID, modelID string, prep GeminiWebPreparedRequest, meta *GeminiWebStreamMeta) {
+	if accountID == "" || modelID == "" || meta == nil || len(meta.Metadata) == 0 || prep.TranscriptBase == "" {
+		return
+	}
+	var turnParts []string
+	if strings.TrimSpace(meta.AssistantText) != "" {
+		turnParts = append(turnParts, meta.AssistantText)
+	}
+	for _, tc := range meta.ToolCalls {
+		argsJSON, _ := json.Marshal(tc.Arguments)
+		turnParts = append(turnParts, fmt.Sprintf("<tool_call>\n{\"name\":%q,\"arguments\":%s}\n</tool_call>", tc.Name, string(argsJSON)))
+	}
+	if len(turnParts) == 0 {
+		return
+	}
+	nextRaw := compactOldToolSections(prep.TranscriptBase + "\n\n[Assistant]\n" + strings.Join(turnParts, "\n"))
+	nextKey := sha256HexString(nextRaw)
+	nextTokens := max(1, len(nextRaw)/4)
+
+	now := time.Now()
+	gwPrefixCacheMu.Lock()
+	if len(gwPrefixCache) > 512 {
+		for k, v := range gwPrefixCache {
+			if now.After(v.ExpiresAt) {
+				delete(gwPrefixCache, k)
+			}
+		}
+		if len(gwPrefixCache) > 512 {
+			clear(gwPrefixCache)
+		}
+	}
+	gwPrefixCache[gwPrefixCacheKey(accountID, modelID, nextKey)] = GeminiWebPrefixEntry{
+		Metadata:     append([]any(nil), meta.Metadata...),
+		PrefixTokens: nextTokens,
+		ExpiresAt:    now.Add(gwPrefixCacheTTL),
+	}
+	gwPrefixCacheMu.Unlock()
+}
+
+// IsGeminiWebRefusal reports whether a reply returned HTTP 200 but contains a generic
+// Google capability/experiment refusal rather than answering the probe.
+func IsGeminiWebRefusal(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return true
+	}
+	for _, phrase := range []string{
+		"i'm unable to help with that",
+		"i am unable to help with that",
+		"i can't help with that",
+		"i cannot help with that",
+		"as a language model",
+		"unable to assist with that",
+		"not supported on this model",
+		"this experiment is not available",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 // Unused import guard for errors if expanded later.

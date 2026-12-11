@@ -1668,6 +1668,7 @@
           <button type="button" class="btn btn-sm" id="btn-gw-toggle-paste" data-i18n="account.gw_paste_btn">+ Paste Cookie JSON</button>
           <button type="button" class="btn btn-sm" id="btn-gw-refresh" data-i18n="account.gw_refresh_btn">Re-check</button>
           <button type="button" class="btn btn-primary btn-sm" id="btn-gw-models" data-i18n="account.fetch_models">Fetch &amp; add models</button>
+          <button type="button" class="btn btn-sm" id="btn-gw-check-models" data-i18n="account.gw_check_models_btn">Check models</button>
           <button type="button" class="btn btn-sm hidden" id="btn-gw-reset-cooldowns" data-i18n="account.reset_cooldowns">Reset cooldowns</button>
         </div>
         <div id="gw-paste-box" class="hidden" style="margin-bottom:8px;">
@@ -1680,6 +1681,7 @@
           </div>
         </div>
         <div id="gemini-web-accounts" class="mut" data-i18n="account.gw_checking">Checking Gemini Web accounts…</div>
+        <div id="gw-models-check-status" class="mut hidden" style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"></div>
         <details class="disclosure" id="gw-options-details">
           <summary data-i18n="account.pool_strategy">Pool rotation strategy</summary>
           <div class="disclosure-body">
@@ -1954,7 +1956,11 @@ const I18N = {
     "account.enable_aria": "Enable account {name} in pool",
     "account.enabled_toast": "Account enabled.",
     "account.fetch_models": "Fetch & add models",
+    "account.gw_check_done": "Checked {total} model(s): {ready} ready ({detail}).",
+    "account.gw_check_failed": "Model check failed: {error}",
+    "account.gw_check_models_btn": "Check models",
     "account.gw_checking": "Checking Gemini Web accounts…",
+    "account.gw_checking_models": "Checking…",
     "account.gw_desc": "Use your signed-in Gemini Web accounts via Firefox auto-import or Cookie JSON. Multi-account /u/N/ slots rotate automatically.",
     "account.gw_empty": "No Gemini Web account yet. Click {addBtn} or {importBtn}.",
     "account.gw_ff_failed": "Firefox import failed: {error}",
@@ -2600,7 +2606,11 @@ const I18N = {
     "account.enable_aria": "Bật tài khoản {name} trong pool",
     "account.enabled_toast": "Đã bật tài khoản.",
     "account.fetch_models": "Lấy & thêm model",
+    "account.gw_check_done": "Đã kiểm tra {total} model: {ready} hoạt động ({detail}).",
+    "account.gw_check_failed": "Kiểm tra model thất bại: {error}",
+    "account.gw_check_models_btn": "Kiểm tra model",
     "account.gw_checking": "Đang kiểm tra tài khoản Gemini Web…",
+    "account.gw_checking_models": "Đang kiểm tra…",
     "account.gw_desc": "Dùng trực tiếp tài khoản Gemini Web đã đăng nhập qua Firefox hoặc Cookie JSON. Nhiều slot /u/N/ tự động xoay vòng khi hết quota.",
     "account.gw_empty": "Chưa có tài khoản Gemini Web nào. Bấm {addBtn} hoặc {importBtn}.",
     "account.gw_ff_failed": "Nhập từ Firefox thất bại: {error}",
@@ -7117,24 +7127,33 @@ function init() {
     btn.disabled = true;
     btn.textContent = t('common.fetching');
     try {
-      const res = await api('/api/gemini-web/models', 'POST', {});
+      const res = await api('/api/gemini-web/sync-models', 'POST', { forceRefresh: true, pruneRemoved: false, sync: false });
       if (!res.ok) throw new Error(res.error || 'Failed to fetch models');
       const list = res.models || [];
       if (!list.length) { toast(t('account.no_sub_models'), 'err'); return; }
       const idx = state.config.providers.findIndex((p) => p.id === 'gemini-web');
       const existing = idx >= 0 ? state.config.providers[idx] : null;
+      const existingById = new Map((existing?.models || []).map((m) => [m.id, m]));
+      const activeIds = new Set(list.map((m) => m.id));
       const batchUsed = new Set();
-      const models = list.map((m) => ({
-        ...m,
-        alias: uniqueAlias(m.alias || m.id, 'gemini-web', batchUsed),
-      }));
+      const models = list.map((m) => {
+        const prev = existingById.get(m.id);
+        return {
+          ...m,
+          enabled: prev ? prev.enabled : true,
+          alias: uniqueAlias(prev?.alias || m.alias || m.id, 'gemini-web', batchUsed),
+        };
+      });
       const prov = {
         id: 'gemini-web', name: existing?.name || 'Gemini Web (Firefox / Cookie)', enabled: true, api: 'gemini-web',
         baseUrl: 'https://gemini.google.com', auth: 'none', source: 'gemini-web', models,
       };
       if (idx >= 0) {
-        const have = new Set(models.map((m) => m.id));
-        for (const m of existing.models || []) if (!have.has(m.id)) models.push(m);
+        for (const m of existing.models || []) {
+          if (!activeIds.has(m.id)) {
+            models.push(m.id === 'gemini-auto' ? m : { ...m, enabled: false });
+          }
+        }
         state.config.providers[idx] = prov;
       } else {
         state.config.providers.push(prov);
@@ -7142,9 +7161,52 @@ function init() {
       markDirty(true);
       renderProviders();
       rerenderRoutingFormPreservingDrafts();
-      toast(t('account.gw_models_fetched', { count: models.length }));
+      toast(t('account.gw_models_fetched', { count: list.length }));
     } catch (err) { toast(t('account.gw_models_failed', { error: err.message }), 'err'); }
     finally { btn.disabled = false; btn.textContent = t('account.fetch_models'); }
+  };
+  $('#btn-gw-check-models').onclick = async (e) => {
+    const btn = e.currentTarget;
+    const statusEl = $('#gw-models-check-status');
+    btn.disabled = true;
+    btn.textContent = t('account.gw_checking_models');
+    try {
+      const res = await api('/api/gemini-web/check-models', 'POST', { testTools: true, disableBroken: false });
+      if (!res.ok) throw new Error(res.error || 'Failed to check models');
+      const results = res.results || [];
+      statusEl.innerHTML = results.map((r) => {
+        const cls = r.status === 'working' ? 'b-ok' : (r.status === 'chat_only' ? 'b-warn' : 'b-err');
+        const label = r.modelId + ' · ' + r.status + (r.latencyMs ? ' (' + r.latencyMs + 'ms)' : '');
+        const tip = r.error ? ' title="' + esc(r.error) + '"' : '';
+        return '<span class="badge ' + cls + '"' + tip + '>' + esc(label) + '</span>';
+      }).join('');
+      statusEl.classList.remove('hidden');
+      const brokenIds = new Set(results.filter((r) => r.status === 'refused' || r.status === 'error').map((r) => r.modelId));
+      if (brokenIds.size && state.config) {
+        const prov = state.config.providers.find((p) => p.api === 'gemini-web');
+        if (prov) {
+          let disabledAny = false;
+          for (const m of prov.models || []) {
+            if (brokenIds.has(m.id) && m.enabled !== false) {
+              m.enabled = false;
+              disabledAny = true;
+            }
+          }
+          if (disabledAny) {
+            markDirty(true);
+            renderProviders();
+            rerenderRoutingFormPreservingDrafts();
+          }
+        }
+      }
+      const detail = (res.chatOnlyCount || 0) + ' chat-only, ' + (res.brokenCount || 0) + ' broken';
+      toast(t('account.gw_check_done', { ready: (res.workingCount || 0) + (res.chatOnlyCount || 0), total: results.length, detail }), res.brokenCount ? 'warn' : 'ok');
+    } catch (err) {
+      toast(t('account.gw_check_failed', { error: err.message }), 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = t('account.gw_check_models_btn');
+    }
   };
   $('#btn-chatgpt-models').onclick = async (e) => {
     if (!state.config) { toast(t('account.offline_models'), 'err'); return; }

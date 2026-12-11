@@ -32,6 +32,8 @@ const (
 	geminiWebDefaultPushID   = "feeds/mcudyrk2a4khkz"
 	geminiWebModelHeaderKey  = "x-goog-ext-525001261-jspb"
 	geminiWebRotateInterval  = 10 * time.Minute
+	geminiWebModelsTTL       = 6 * time.Hour
+	geminiWebAffinityTTL     = 30 * time.Minute
 	geminiWebDefaultUserUA   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
 	geminiWebGetUserStatusID = "otAQ7b"
 	geminiWebGetUsageInfoID  = "jSf9Qc"
@@ -157,6 +159,7 @@ type GeminiWebSession struct {
 	Models          []GeminiWebModel
 	Tier            string
 	LastRotateAt    time.Time
+	ModelsFetchedAt time.Time
 
 	mu    sync.Mutex
 	reqID int
@@ -179,23 +182,42 @@ func (s *GeminiWebSession) BaseURL() string {
 	return GeminiWebBaseURL(s.AuthUser)
 }
 
-// ResolveModel resolves requested alias/name/ID against this session's discovered models.
+// ResolveModel resolves requested alias/name/ID against this session's discovered models,
+// falling back by capability family (flash/lite vs pro/thinking) before default slot 0.
 func (s *GeminiWebSession) ResolveModel(name string) GeminiWebModel {
-	if len(s.Models) == 0 {
+	s.mu.Lock()
+	models := append([]GeminiWebModel(nil), s.Models...)
+	s.mu.Unlock()
+	if len(models) == 0 {
 		return fallbackGeminiWebModel(name)
 	}
 	cand := canonicalGeminiWebSlug(name)
-	for _, m := range s.Models {
-		if strings.EqualFold(m.ModelID, name) || strings.EqualFold(m.Name, name) || strings.EqualFold(m.DisplayName, name) {
+	// Pass 1: exact ModelID, primary Name, or DisplayName match always wins before aliases.
+	for _, m := range models {
+		if strings.EqualFold(m.ModelID, name) || strings.EqualFold(m.Name, name) || strings.EqualFold(m.DisplayName, name) || canonicalGeminiWebSlug(m.Name) == cand {
 			return m
 		}
+	}
+	// Pass 2: alias match.
+	for _, m := range models {
 		for _, a := range m.Aliases {
 			if strings.EqualFold(a, name) || canonicalGeminiWebSlug(a) == cand {
 				return m
 			}
 		}
 	}
-	return s.Models[0]
+	// Pass 3: capability-family fallback (Flash/Lite vs Pro/Thinking) when Google rotates IDs.
+	wantPro := strings.Contains(cand, "pro") || strings.Contains(cand, "neon") || strings.Contains(cand, "deep") || strings.Contains(cand, "think") || strings.Contains(cand, "ultra")
+	wantFlash := strings.Contains(cand, "flash") || strings.Contains(cand, "hydrogen") || strings.Contains(cand, "lite") || strings.Contains(cand, "fast")
+	for _, m := range models {
+		if wantFlash && (m.ModelNumber == 1 || strings.Contains(strings.Join(m.Aliases, " "), "flash")) {
+			return m
+		}
+		if wantPro && (m.ModelNumber == 3 || strings.Contains(strings.Join(m.Aliases, " "), "pro")) {
+			return m
+		}
+	}
+	return models[0]
 }
 
 // GeminiWebBaseURL formats the origin path for slot u.
@@ -211,18 +233,24 @@ type geminiWebStoreFile struct {
 	Accounts []GeminiWebAccount `json:"accounts"`
 }
 
+type gwAffinityEntry struct {
+	accountID string
+	expiresAt time.Time
+}
+
 // GeminiWebManager manages persisted Gemini Web accounts, HTTP sessions, and multi-account pooling.
 type GeminiWebManager struct {
-	path        string
-	mu          sync.Mutex
-	sessionsMu  sync.Mutex
-	sessions    map[string]*GeminiWebSession
-	poolMu      sync.Mutex
-	poolState   map[string]*accountPoolState
-	useSeq      atomic.Uint64
-	storeLockMu sync.Mutex
-	lockDepth   int
-	lockRelease func()
+	path         string
+	mu           sync.Mutex
+	sessionsMu   sync.Mutex
+	sessions     map[string]*GeminiWebSession
+	poolMu       sync.Mutex
+	poolState    map[string]*accountPoolState
+	convAffinity map[string]gwAffinityEntry
+	useSeq       atomic.Uint64
+	storeLockMu  sync.Mutex
+	lockDepth    int
+	lockRelease  func()
 
 	now       func() time.Time
 	transport http.RoundTripper // test seam
@@ -238,10 +266,11 @@ func NewGeminiWebManager(path string) *GeminiWebManager {
 		path = filepath.Join(dir, "agy-byom", "gemini_web_accounts.json")
 	}
 	return &GeminiWebManager{
-		path:      path,
-		sessions:  make(map[string]*GeminiWebSession),
-		poolState: make(map[string]*accountPoolState),
-		now:       time.Now,
+		path:         path,
+		sessions:     make(map[string]*GeminiWebSession),
+		poolState:    make(map[string]*accountPoolState),
+		convAffinity: make(map[string]gwAffinityEntry),
+		now:          time.Now,
 	}
 }
 
@@ -529,11 +558,21 @@ func (m *GeminiWebManager) RefreshAll(ctx context.Context) ([]GeminiWebAccountSu
 	}
 	for i := range data.Accounts {
 		m.probeAccount(ctx, &data.Accounts[i])
+		m.sessionsMu.Lock()
 		if data.Accounts[i].Status != "ready" {
-			m.sessionsMu.Lock()
 			delete(m.sessions, data.Accounts[i].ID)
-			m.sessionsMu.Unlock()
+		} else if sess, ok := m.sessions[data.Accounts[i].ID]; ok {
+			sess.mu.Lock()
+			if len(data.Accounts[i].Models) > 0 {
+				sess.Models = append([]GeminiWebModel(nil), data.Accounts[i].Models...)
+			}
+			if data.Accounts[i].Tier != "" {
+				sess.Tier = data.Accounts[i].Tier
+			}
+			sess.ModelsFetchedAt = m.now()
+			sess.mu.Unlock()
 		}
+		m.sessionsMu.Unlock()
 	}
 	if err := m.lockStore(ctx); err != nil {
 		return nil, err
@@ -755,6 +794,12 @@ func (m *GeminiWebManager) ListDiscoveredModels() []GeminiWebModel {
 // AcquireSession picks the next healthy account session according to PoolConfig,
 // skipping any account IDs already attempted in `tried`, initializing lazily if needed.
 func (m *GeminiWebManager) AcquireSession(ctx context.Context, tried map[string]bool) (*GeminiWebSession, error) {
+	return m.AcquireSessionForKey(ctx, "", tried)
+}
+
+// AcquireSessionForKey behaves like AcquireSession, preferring the healthy account
+// pinned to sessionKey (for prefix/cid & upload cache locality across multi-turn chats).
+func (m *GeminiWebManager) AcquireSessionForKey(ctx context.Context, sessionKey string, tried map[string]bool) (*GeminiWebSession, error) {
 	m.mu.Lock()
 	data, err := m.loadLocked()
 	m.mu.Unlock()
@@ -775,10 +820,29 @@ func (m *GeminiWebManager) AcquireSession(ctx context.Context, tried map[string]
 		return nil, errors.New("no ready Gemini Web accounts configured (import Firefox or Cookie JSON in BYOM Studio)")
 	}
 
-	nowMs := m.now().UnixMilli()
+	now := m.now()
+	nowMs := now.UnixMilli()
 	ordered := m.orderCandidates(candidates, data.Pool, nowMs)
 	if len(ordered) == 0 {
 		return nil, errors.New("all Gemini Web accounts are in temporary cooldown; try again shortly")
+	}
+
+	if sessionKey != "" {
+		m.poolMu.Lock()
+		aff, ok := m.convAffinity[sessionKey]
+		m.poolMu.Unlock()
+		if ok && now.Before(aff.expiresAt) {
+			for i, c := range ordered {
+				if c.ID == aff.accountID {
+					if i > 0 {
+						pinned := ordered[i]
+						copy(ordered[1:i+1], ordered[:i])
+						ordered[0] = pinned
+					}
+					break
+				}
+			}
+		}
 	}
 
 	var lastErr error
@@ -789,12 +853,86 @@ func (m *GeminiWebManager) AcquireSession(ctx context.Context, tried map[string]
 			m.MarkFailure(acc.ID, http.StatusUnauthorized, err.Error())
 			continue
 		}
+		if sessionKey != "" {
+			m.poolMu.Lock()
+			if len(m.convAffinity) > 512 {
+				for k, v := range m.convAffinity {
+					if now.After(v.expiresAt) {
+						delete(m.convAffinity, k)
+					}
+				}
+				if len(m.convAffinity) > 512 {
+					clear(m.convAffinity)
+				}
+			}
+			m.convAffinity[sessionKey] = gwAffinityEntry{accountID: sess.AccountID, expiresAt: now.Add(geminiWebAffinityTTL)}
+			m.poolMu.Unlock()
+		}
 		return sess, nil
 	}
 	if lastErr != nil {
 		return nil, lastErr
 	}
 	return nil, errors.New("failed to initialize any Gemini Web session")
+}
+
+// RefreshSessionModels refreshes otAQ7b model registry on an active session (e.g. after TTL
+// or RPC 1050/1052 when Google adds/removes/replaces models) and persists updated models.
+func (m *GeminiWebManager) RefreshSessionModels(ctx context.Context, sess *GeminiWebSession) bool {
+	if sess == nil {
+		return false
+	}
+	status, detail, models, tier, err := m.fetchUserStatus(ctx, sess)
+	if err != nil || status != "ready" || len(models) == 0 {
+		return false
+	}
+	sess.mu.Lock()
+	sess.Models = models
+	if tier != "" {
+		sess.Tier = tier
+	}
+	sess.ModelsFetchedAt = m.now()
+	sess.mu.Unlock()
+	_ = detail
+
+	if err := m.lockStore(ctx); err == nil {
+		m.mu.Lock()
+		if data, lerr := m.loadLocked(); lerr == nil {
+			for i := range data.Accounts {
+				if data.Accounts[i].ID == sess.AccountID {
+					data.Accounts[i].Models = models
+					if tier != "" {
+						data.Accounts[i].Tier = tier
+					}
+					data.Accounts[i].UpdatedAt = m.now().UTC()
+					_ = m.saveLocked(data)
+					break
+				}
+			}
+		}
+		m.mu.Unlock()
+		m.unlockStore()
+	}
+	return true
+}
+
+// PrewarmSessions lazily warms stored ready accounts so the first request skips cold SNlM0e init.
+func (m *GeminiWebManager) PrewarmSessions(ctx context.Context) {
+	m.mu.Lock()
+	data, err := m.loadLocked()
+	m.mu.Unlock()
+	if err != nil || len(data.Accounts) == 0 {
+		return
+	}
+	for _, a := range data.Accounts {
+		if ctx.Err() != nil {
+			return
+		}
+		if a.Disabled || a.Status == "tos_pending" || a.Status == "blocked" {
+			continue
+		}
+		_, _ = m.ensureSession(ctx, a)
+	}
 }
 
 // MarkSuccess records a successful generation for pool accounting.
@@ -926,9 +1064,13 @@ func (m *GeminiWebManager) ensureSession(ctx context.Context, acc GeminiWebAccou
 	if sess != nil && sess.AccessToken != "" {
 		sess.mu.Lock()
 		dueRotate := sess.LastRotateAt.IsZero() || m.now().Sub(sess.LastRotateAt) >= geminiWebRotateInterval
+		dueModels := sess.ModelsFetchedAt.IsZero() || m.now().Sub(sess.ModelsFetchedAt) >= geminiWebModelsTTL
 		sess.mu.Unlock()
 		if dueRotate {
 			_ = m.RotateSessionCookies(ctx, sess, false)
+		}
+		if dueModels {
+			m.RefreshSessionModels(ctx, sess)
 		}
 		return sess, nil
 	}
@@ -946,6 +1088,7 @@ func (m *GeminiWebManager) ensureSession(ctx context.Context, acc GeminiWebAccou
 	}
 	fresh.Tier = tier
 	fresh.LastRotateAt = m.now()
+	fresh.ModelsFetchedAt = m.now()
 	m.sessionsMu.Lock()
 	m.sessions[acc.ID] = fresh
 	m.sessionsMu.Unlock()
@@ -1091,6 +1234,7 @@ func (m *GeminiWebManager) probeAccount(ctx context.Context, acc *GeminiWebAccou
 			acc.UsageUpdatedAt = m.now().UnixMilli()
 		}
 		sess.LastRotateAt = m.now()
+		sess.ModelsFetchedAt = m.now()
 		m.sessionsMu.Lock()
 		m.sessions[acc.ID] = sess
 		m.sessionsMu.Unlock()
@@ -1616,22 +1760,20 @@ func deriveGeminiWebNames(modelID, cat, disp string) (string, []string) {
 	case strings.Contains(lowerPrimary, "tu-dong") || strings.Contains(lowerPrimary, "auto"):
 		add("gemini-auto")
 		primary = "gemini-auto"
-	case strings.Contains(lowerPrimary, "hydrogen") || strings.Contains(lowerPrimary, "flash") || strings.Contains(lowerPrimary, "nhanh"):
-		add("gemini-flash")
+	case strings.Contains(lowerPrimary, "hydrogen"):
 		add("gemini-4-hydrogen")
-		if strings.Contains(lowerPrimary, "hydrogen") {
-			primary = "gemini-4-hydrogen"
-		} else {
-			primary = "gemini-flash"
-		}
-	case strings.Contains(lowerPrimary, "neon") || strings.Contains(lowerPrimary, "pro") || strings.Contains(lowerPrimary, "tu-duy"):
-		add("gemini-pro")
+		add("gemini-flash")
+		primary = "gemini-4-hydrogen"
+	case strings.Contains(lowerPrimary, "flash") || strings.Contains(lowerPrimary, "nhanh"):
+		add("gemini-flash")
+		primary = "gemini-flash"
+	case strings.Contains(lowerPrimary, "neon"):
 		add("gemini-neon")
-		if strings.Contains(lowerPrimary, "neon") {
-			primary = "gemini-neon"
-		} else {
-			primary = "gemini-pro"
-		}
+		add("gemini-pro")
+		primary = "gemini-neon"
+	case strings.Contains(lowerPrimary, "pro") || strings.Contains(lowerPrimary, "tu-duy"):
+		add("gemini-pro")
+		primary = "gemini-pro"
 	}
 	add(primary)
 	aliases := make([]string, 0, len(seen))
@@ -1660,9 +1802,9 @@ func fallbackGeminiWebModel(name string) GeminiWebModel {
 	low := canonicalGeminiWebSlug(name)
 	switch {
 	case strings.Contains(low, "flash") || strings.Contains(low, "hydrogen"):
-		return GeminiWebModel{ModelID: "56fdd199312815e2", Name: "gemini-flash", DisplayName: "Gemini Flash", Capacity: 2, CapacityField: 12, ModelNumber: 1}
+		return GeminiWebModel{ModelID: "", Name: "gemini-flash", DisplayName: "Gemini Flash", Capacity: 2, CapacityField: 12, ModelNumber: 1}
 	case strings.Contains(low, "neon") || strings.Contains(low, "pro"):
-		return GeminiWebModel{ModelID: "e6fa609c3fa255c0", Name: "gemini-pro", DisplayName: "Gemini Pro", Capacity: 2, CapacityField: 12, ModelNumber: 3}
+		return GeminiWebModel{ModelID: "", Name: "gemini-pro", DisplayName: "Gemini Pro", Capacity: 2, CapacityField: 12, ModelNumber: 3}
 	default:
 		return GeminiWebModel{ModelID: "", Name: "gemini-auto", DisplayName: "Gemini Auto", Capacity: 2, CapacityField: 12, ModelNumber: 1}
 	}
