@@ -3,7 +3,9 @@ package protocol
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"agy-byom/internal/auth"
@@ -127,7 +130,26 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 			}
 			if p.FunctionResponse != nil {
 				respJSON, _ := json.Marshal(p.FunctionResponse.Response)
-				turnText = append(turnText, fmt.Sprintf("Tool result (%s): %s", p.FunctionResponse.Name, string(respJSON)))
+				var partNotes []string
+				for _, rp := range p.FunctionResponse.Parts {
+					if strings.TrimSpace(rp.Text) != "" {
+						partNotes = append(partNotes, rp.Text)
+					}
+					if rp.InlineData != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(rp.InlineData.MimeType)), "image/") {
+						if raw, err := base64.StdEncoding.DecodeString(rp.InlineData.Data); err == nil && len(raw) > 0 {
+							attachments = append(attachments, GeminiWebAttachment{
+								MimeType: strings.ToLower(strings.TrimSpace(rp.InlineData.MimeType)),
+								Data:     raw,
+								Filename: fmt.Sprintf("tool_img_%d.png", len(attachments)+1),
+							})
+						}
+					}
+				}
+				line := fmt.Sprintf("Tool result (%s): %s", p.FunctionResponse.Name, string(respJSON))
+				if len(partNotes) > 0 {
+					line += "\n" + strings.Join(partNotes, "\n")
+				}
+				turnText = append(turnText, line)
 			}
 			if p.InlineData != nil && strings.TrimSpace(p.InlineData.Data) != "" {
 				mime := strings.ToLower(strings.TrimSpace(p.InlineData.MimeType))
@@ -268,13 +290,36 @@ func compactOldToolSections(prompt string) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// UploadGeminiWebAttachments uploads inline images to Google's push storage for this session.
+type gwUploadCacheEntry struct {
+	ref       string
+	expiresAt time.Time
+}
+
+var (
+	gwUploadCacheMu sync.Mutex
+	gwUploadCache   = make(map[string]gwUploadCacheEntry)
+)
+
+// UploadGeminiWebAttachments uploads inline images to Google's push storage for this session,
+// deduplicating repeated uploads across multi-turn prompts via an in-memory SHA-256 TTL cache.
 func UploadGeminiWebAttachments(ctx context.Context, sess *auth.GeminiWebSession, atts []GeminiWebAttachment) ([]any, error) {
 	if len(atts) == 0 {
 		return nil, nil
 	}
 	var out []any
+	now := time.Now()
 	for _, att := range atts {
+		sum := sha256.Sum256(att.Data)
+		cacheKey := sess.AccountID + ":" + hex.EncodeToString(sum[:])
+
+		gwUploadCacheMu.Lock()
+		if cached, ok := gwUploadCache[cacheKey]; ok && now.Before(cached.expiresAt) {
+			gwUploadCacheMu.Unlock()
+			out = append(out, []any{[]any{cached.ref}, att.Filename})
+			continue
+		}
+		gwUploadCacheMu.Unlock()
+
 		var body bytes.Buffer
 		mw := multipart.NewWriter(&body)
 		h := make(textproto.MIMEHeader)
@@ -311,6 +356,19 @@ func UploadGeminiWebAttachments(ctx context.Context, sess *auth.GeminiWebSession
 		}
 		ref := strings.TrimSpace(string(refBytes))
 		if ref != "" {
+			gwUploadCacheMu.Lock()
+			if len(gwUploadCache) > 256 {
+				for k, v := range gwUploadCache {
+					if now.After(v.expiresAt) {
+						delete(gwUploadCache, k)
+					}
+				}
+				if len(gwUploadCache) > 256 {
+					clear(gwUploadCache)
+				}
+			}
+			gwUploadCache[cacheKey] = gwUploadCacheEntry{ref: ref, expiresAt: now.Add(15 * time.Minute)}
+			gwUploadCacheMu.Unlock()
 			out = append(out, []any{[]any{ref}, att.Filename})
 		}
 	}
@@ -393,13 +451,19 @@ func SendGeminiWebGenerate(
 	if err != nil {
 		return nil, err
 	}
+	if resp.Request != nil && resp.Request.URL != nil && strings.Contains(resp.Request.URL.Host, "accounts.google.com") {
+		resp.Body.Close()
+		return nil, &GeminiWebUpstreamError{StatusCode: http.StatusUnauthorized, Message: "session redirected to Google Sign-In"}
+	}
+	ctype := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ctype, "text/html") {
+		resp.Body.Close()
+		return nil, &GeminiWebUpstreamError{StatusCode: http.StatusForbidden, Message: "upstream returned unexpected HTML / verification challenge; check account session in browser"}
+	}
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		status := resp.StatusCode
-		if resp.Request != nil && resp.Request.URL != nil && strings.Contains(resp.Request.URL.Host, "accounts.google.com") {
-			status = http.StatusUnauthorized
-		}
 		return nil, &GeminiWebUpstreamError{StatusCode: status, Message: strings.TrimSpace(string(b))}
 	}
 	return resp, nil
@@ -837,15 +901,14 @@ type gwToolCall struct {
 	Arguments map[string]any
 }
 
-// ParseGeminiWebToolCalls extracts `<tool_call>{...}</tool_call>` blocks and repairs
+// ParseGeminiWebToolCalls extracts `<tool_call>{...}</tool_call>` blocks (including arrays
+// and alias arg keys like args/parameters/input or stringified JSON args) and repairs
 // trailing bare JSON tool calls or unescaped Windows backslashes inside JSON strings.
 func ParseGeminiWebToolCalls(text string) (string, []gwToolCall) {
 	var calls []gwToolCall
 	matches := reGWToolTag.FindAllStringSubmatch(text, -1)
 	for _, m := range matches {
-		if tc, ok := parseOneToolJSON(m[1]); ok {
-			calls = append(calls, tc)
-		}
+		calls = append(calls, parseManyToolJSON(m[1])...)
 	}
 	cleaned := strings.TrimSpace(reGWToolTag.ReplaceAllString(text, ""))
 	if len(calls) > 0 {
@@ -856,55 +919,84 @@ func ParseGeminiWebToolCalls(text string) (string, []gwToolCall) {
 	trimmed := strings.TrimSpace(text)
 	if strings.HasSuffix(trimmed, "}") {
 		if idx := strings.LastIndex(trimmed, `{"name"`); idx >= 0 {
-			if tc, ok := parseOneToolJSON(trimmed[idx:]); ok {
-				return strings.TrimSpace(trimmed[:idx]), []gwToolCall{tc}
+			if parsed := parseManyToolJSON(trimmed[idx:]); len(parsed) > 0 {
+				return strings.TrimSpace(trimmed[:idx]), parsed
 			}
 		}
 	}
 	return text, nil
 }
 
-func parseOneToolJSON(raw string) (gwToolCall, bool) {
+func parseManyToolJSON(raw string) []gwToolCall {
 	s := strings.TrimSpace(raw)
 	s = strings.TrimPrefix(s, "```json")
 	s = strings.TrimPrefix(s, "```")
 	s = strings.TrimSuffix(s, "```")
 	s = strings.TrimSpace(s)
-
-	tryUnmarshal := func(in string) (gwToolCall, bool) {
-		var obj struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
-		}
-		if json.Unmarshal([]byte(in), &obj) == nil && strings.TrimSpace(obj.Name) != "" {
-			if obj.Arguments == nil {
-				obj.Arguments = map[string]any{}
-			}
-			return gwToolCall{Name: strings.TrimSpace(obj.Name), Arguments: obj.Arguments}, true
-		}
-		return gwToolCall{}, false
+	if s == "" {
+		return nil
 	}
-
-	if tc, ok := tryUnmarshal(s); ok {
-		return tc, true
+	extractArgs := func(m map[string]any) map[string]any {
+		for _, k := range []string{"arguments", "args", "parameters", "input"} {
+			v, exists := m[k]
+			if !exists || v == nil {
+				continue
+			}
+			if mm, ok := v.(map[string]any); ok {
+				return mm
+			}
+			if str, ok := v.(string); ok {
+				var parsed map[string]any
+				if json.Unmarshal([]byte(str), &parsed) == nil && parsed != nil {
+					return parsed
+				}
+			}
+		}
+		return map[string]any{}
+	}
+	tryParse := func(in string) []gwToolCall {
+		if strings.HasPrefix(in, "[") {
+			var arr []map[string]any
+			if json.Unmarshal([]byte(in), &arr) != nil {
+				return nil
+			}
+			var out []gwToolCall
+			for _, item := range arr {
+				name, _ := item["name"].(string)
+				if strings.TrimSpace(name) != "" {
+					out = append(out, gwToolCall{Name: strings.TrimSpace(name), Arguments: extractArgs(item)})
+				}
+			}
+			return out
+		}
+		var obj map[string]any
+		if json.Unmarshal([]byte(in), &obj) == nil {
+			name, _ := obj["name"].(string)
+			if strings.TrimSpace(name) != "" {
+				return []gwToolCall{{Name: strings.TrimSpace(name), Arguments: extractArgs(obj)}}
+			}
+		}
+		return nil
+	}
+	if calls := tryParse(s); len(calls) > 0 {
+		return calls
 	}
 	repaired := reGWBareWinEsc.ReplaceAllString(s, `\\$1`)
-	return tryUnmarshal(repaired)
+	return tryParse(repaired)
 }
 
 func splitSafeToolPrefix(buf string) (safe string, hold string) {
 	if buf == "" {
 		return "", ""
 	}
-	for _, marker := range []string{"<tool_call", `{"name"`} {
+	for _, marker := range []string{"<tool_call", `{"name"`, "```json\n{\"name\""} {
 		if idx := strings.LastIndex(buf, marker); idx >= 0 {
 			return buf[:idx], buf[idx:]
 		}
 	}
-	// Hold partial trailing prefix match so `<tool` doesn't leak across chunk boundary.
-	for l := min(len(buf), 12); l > 0; l-- {
+	for l := min(len(buf), 16); l > 0; l-- {
 		tail := buf[len(buf)-l:]
-		if strings.HasPrefix("<tool_call>", tail) || strings.HasPrefix(`{"name"`, tail) {
+		if strings.HasPrefix("<tool_call>", tail) || strings.HasPrefix(`{"name"`, tail) || strings.HasPrefix("```json\n{\"name\"", tail) {
 			return buf[:len(buf)-l], tail
 		}
 	}

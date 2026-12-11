@@ -1,5 +1,7 @@
 package config
 
+import "strings"
+
 // PresetDefinition describes a provider without containing credentials.
 type PresetDefinition struct {
 	ID                string        `json:"id"`
@@ -82,5 +84,31 @@ func DefaultLocalRuntimes() []LocalRuntime {
 		{ID: "localai", Name: "LocalAI (Local)", BaseURL: "http://127.0.0.1:8081/v1", API: "openai-compatible"},
 		{ID: "litellm", Name: "LiteLLM (Local)", BaseURL: "http://127.0.0.1:4000/v1", API: "openai-compatible"},
 		{ID: "gpt4all", Name: "GPT4All (Local)", BaseURL: "http://127.0.0.1:2242/v1", API: "openai-compatible"},
+	}
+}
+
+// GeminiWebModelSpec returns a calibrated ModelConfig for a discovered Gemini Web model.
+func GeminiWebModelSpec(id, displayName string) ModelConfig {
+	name := strings.TrimSpace(displayName)
+	if name == "" {
+		name = id
+	}
+	return ModelConfig{
+		ID:        id,
+		Alias:     SanitizeModelAlias(id),
+		Name:      name + " (Web)",
+		Enabled:   true,
+		Inputs:    []string{"text", "image"},
+		Reasoning: true,
+		Thinking: ThinkingConfig{
+			Mode:         "enabled",
+			Efforts:      []string{"low", "high"},
+			DefaultLevel: "high",
+		},
+		ContextWindow: 1000000,
+		MaxTokens:     65536,
+		DefaultMaxOut: 16384,
+		SupportsTools: true,
+		Roles:         []string{"orchestrator", "executor"},
 	}
 }

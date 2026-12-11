@@ -529,6 +529,11 @@ func (m *GeminiWebManager) RefreshAll(ctx context.Context) ([]GeminiWebAccountSu
 	}
 	for i := range data.Accounts {
 		m.probeAccount(ctx, &data.Accounts[i])
+		if data.Accounts[i].Status != "ready" {
+			m.sessionsMu.Lock()
+			delete(m.sessions, data.Accounts[i].ID)
+			m.sessionsMu.Unlock()
+		}
 	}
 	if err := m.lockStore(ctx); err != nil {
 		return nil, err
@@ -1610,12 +1615,23 @@ func deriveGeminiWebNames(modelID, cat, disp string) (string, []string) {
 	switch {
 	case strings.Contains(lowerPrimary, "tu-dong") || strings.Contains(lowerPrimary, "auto"):
 		add("gemini-auto")
+		primary = "gemini-auto"
 	case strings.Contains(lowerPrimary, "hydrogen") || strings.Contains(lowerPrimary, "flash") || strings.Contains(lowerPrimary, "nhanh"):
 		add("gemini-flash")
 		add("gemini-4-hydrogen")
+		if strings.Contains(lowerPrimary, "hydrogen") {
+			primary = "gemini-4-hydrogen"
+		} else {
+			primary = "gemini-flash"
+		}
 	case strings.Contains(lowerPrimary, "neon") || strings.Contains(lowerPrimary, "pro") || strings.Contains(lowerPrimary, "tu-duy"):
 		add("gemini-pro")
 		add("gemini-neon")
+		if strings.Contains(lowerPrimary, "neon") {
+			primary = "gemini-neon"
+		} else {
+			primary = "gemini-pro"
+		}
 	}
 	add(primary)
 	aliases := make([]string, 0, len(seen))

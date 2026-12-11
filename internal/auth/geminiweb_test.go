@@ -302,6 +302,29 @@ func TestPureGoSQLiteReaderWithWAL(t *testing.T) {
 	}
 }
 
+func TestPureGoRealFirefoxDBIfPresent(t *testing.T) {
+	dbPath, _, err := findFirefoxCookieDB("")
+	if err != nil {
+		t.Skip("no local Firefox profile present")
+	}
+	tmpDir := t.TempDir()
+	for _, sfx := range []string{"", "-wal", "-shm"} {
+		if _, err := os.Stat(dbPath + sfx); err == nil {
+			if err := copyFilePrivate(dbPath+sfx, filepath.Join(tmpDir, "cookies.sqlite"+sfx)); err != nil && sfx == "" {
+				t.Fatalf("copy db: %v", err)
+			}
+		}
+	}
+	cookies, err := readFirefoxGoogleCookiesPureGo(filepath.Join(tmpDir, "cookies.sqlite"), filepath.Join(tmpDir, "cookies.sqlite-wal"))
+	if err != nil {
+		t.Fatalf("pure-Go Firefox reader failed on real Firefox DB: %v", err)
+	}
+	if len(cookies) == 0 {
+		t.Fatal("expected non-zero Google cookies from real Firefox DB")
+	}
+	t.Logf("pure-Go SQLite+WAL reader extracted %d Google cookies from real Firefox DB", len(cookies))
+}
+
 func itoa(n int) string {
 	if n == 0 {
 		return "0"

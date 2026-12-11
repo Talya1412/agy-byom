@@ -195,28 +195,7 @@ func buildGeminiWebModelConfigs(mgr *auth.GeminiWebManager) []config.ModelConfig
 			continue
 		}
 		seen[id] = true
-		display := m.DisplayName
-		if display == "" {
-			display = id
-		}
-		out = append(out, config.ModelConfig{
-			ID:        id,
-			Alias:     config.SanitizeModelAlias(id),
-			Name:      display + " (Web)",
-			Enabled:   true,
-			Inputs:    []string{"text", "image"},
-			Reasoning: true,
-			Thinking: config.ThinkingConfig{
-				Mode:         "enabled",
-				Efforts:      []string{"low", "high"},
-				DefaultLevel: "high",
-			},
-			ContextWindow: 1000000,
-			MaxTokens:     65536,
-			DefaultMaxOut: 16384,
-			SupportsTools: true,
-			Roles:         []string{"orchestrator", "executor"},
-		})
+		out = append(out, config.GeminiWebModelSpec(id, m.DisplayName))
 	}
 	return out
 }

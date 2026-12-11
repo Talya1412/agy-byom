@@ -100,6 +100,12 @@ func TestGeminiWebErrorCode1037MapsTo429(t *testing.T) {
 	if delta1 == "" || delta2 != "two" {
 		t.Fatalf("expected non-duplicating delta \"two\", got delta1=%q delta2=%q", delta1, delta2)
 	}
+	// Also verify multi-call arrays, stringified args, and parameter key aliases.
+	multi := "<tool_call>[{\"name\":\"a\",\"args\":{\"k\":1}},{\"name\":\"b\",\"parameters\":\"{\\\"x\\\":true}\"}]</tool_call>"
+	_, mCalls := ParseGeminiWebToolCalls(multi)
+	if len(mCalls) != 2 || mCalls[0].Name != "a" || mCalls[1].Arguments["x"] != true {
+		t.Fatalf("multi-call array parse failed: %+v", mCalls)
+	}
 }
 
 func itoaGW(n int) string {

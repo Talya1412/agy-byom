@@ -116,6 +116,7 @@ func (s *Server) executeGeminiWebTarget(
 			s.geminiWeb.MarkSuccess(sess.AccountID)
 			ttft := time.Since(reqStart).Milliseconds()
 			gResp, usage := protocol.AnthropicUnaryToGemini(aResp, target.Ref, protocol.NewToolResponseContext(gReq))
+			usage.CacheUnknown = true
 			w.Header().Set("X-BYOM-Provider", target.Provider.ID)
 			w.Header().Set("X-BYOM-Model", target.Model.ID)
 			w.Header().Set("X-BYOM-Route", target.Reason)
@@ -277,6 +278,7 @@ func (s *Server) executeGeminiWebTarget(
 			}
 		}
 		s.geminiWeb.MarkSuccess(sess.AccountID)
+		finalDone.usage.CacheUnknown = true
 		return http.StatusOK, ttftMs, finalDone.usage, sess.AccountID, nil
 	}
 
@@ -471,28 +473,7 @@ func (s *Server) handleGeminiWebModels(w http.ResponseWriter, _ *http.Request) {
 			continue
 		}
 		seen[id] = true
-		display := m.DisplayName
-		if display == "" {
-			display = id
-		}
-		out = append(out, config.ModelConfig{
-			ID:        id,
-			Alias:     config.SanitizeModelAlias(id),
-			Name:      display + " (Web)",
-			Enabled:   true,
-			Inputs:    []string{"text", "image"},
-			Reasoning: true,
-			Thinking: config.ThinkingConfig{
-				Mode:         "enabled",
-				Efforts:      []string{"low", "high"},
-				DefaultLevel: "high",
-			},
-			ContextWindow: 1000000,
-			MaxTokens:     65536,
-			DefaultMaxOut: 16384,
-			SupportsTools: true,
-			Roles:         []string{"orchestrator", "executor"},
-		})
+		out = append(out, config.GeminiWebModelSpec(id, m.DisplayName))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "models": out})
 }
