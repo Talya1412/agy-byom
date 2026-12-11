@@ -34,6 +34,8 @@ var (
 	reGWArtifact    = regexp.MustCompile(`https?://googleusercontent\.com/(?:\w+/)+\d+\n*`)
 	reGWFlickerEsc  = regexp.MustCompile(`\\+[` + "`" + `*_~].*$`)
 	reGWToolTag     = regexp.MustCompile(`(?s)<tool_call>\s*(.*?)\s*</tool_call>`)
+	reGWToolFence   = regexp.MustCompile("(?is)```[ \\t]*(?:tool_call|tool_code|toolcall|json)[ \\t]*\\r?\\n(.*?)```")
+	reGWToolInline  = regexp.MustCompile("(?is)```[ \\t]*(?:tool_call|tool_code|toolcall|json)[ \\t]*(\\{.*?\\})[ \\t]*```")
 	reGWBareWinEsc  = regexp.MustCompile(`\\([^"\\/bfnrtu])`)
 )
 
@@ -64,6 +66,7 @@ type GeminiWebPreparedRequest struct {
 	Prompt              string
 	LastTurnPrompt      string
 	TranscriptBase      string
+	ToolsHash           string
 	SessionKey          string
 	PrefixKey           string
 	PrefixTokens        int
@@ -128,7 +131,8 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 	}
 
 	if len(tools) > 0 {
-		prefixStatic = append(prefixStatic, buildGeminiWebToolPrompt(tools))
+		// Tools are placed at the TAIL of the prompt (Avasz pattern): Gemini Web weights
+		// the tail heavily and trailing conversation turns otherwise forget tool schemas.
 	}
 
 	var (
@@ -158,7 +162,7 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 			}
 			if p.FunctionCall != nil {
 				argsJSON, _ := json.Marshal(p.FunctionCall.Args)
-				turnText = append(turnText, fmt.Sprintf("<tool_call>\n{\"name\":%q,\"arguments\":%s}\n</tool_call>", p.FunctionCall.Name, string(argsJSON)))
+				turnText = append(turnText, fmt.Sprintf("```tool_call\n{\"name\":%q,\"arguments\":%s}\n```", p.FunctionCall.Name, string(argsJSON)))
 			}
 			if p.FunctionResponse != nil {
 				respJSON, _ := json.Marshal(p.FunctionResponse.Response)
@@ -229,19 +233,20 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 
 	transcriptBase := compactOldToolSections(strings.Join(sections, "\n\n"))
 
-	var reminder string
+	var (
+		toolTail  string
+		toolsHash string
+	)
 	if len(tools) > 0 {
+		rawTools, _ := json.Marshal(tools)
+		toolsHash = sha256HexBytes(rawTools)
 		forceTool := gReq.ToolConfig != nil && gReq.ToolConfig.FunctionCallingConfig != nil && strings.EqualFold(gReq.ToolConfig.FunctionCallingConfig.Mode, "ANY")
-		if forceTool {
-			allowed := ""
-			if len(gReq.ToolConfig.FunctionCallingConfig.AllowedFunctionNames) > 0 {
-				allowed = " Allowed tool(s): " + strings.Join(gReq.ToolConfig.FunctionCallingConfig.AllowedFunctionNames, ", ") + "."
-			}
-			reminder = "[Instructions Reminder]\nYou MUST call a tool now using `<tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call>` with valid JSON and every required field (do NOT say you lack local access — output ONLY the JSON action)." + allowed
-		} else {
-			reminder = "[Instructions Reminder]\nIf the user's request involves inspecting files, running commands, searching, or using any listed tool, DO NOT say you lack access to the local filesystem or IDE — the host orchestrator intercepts and executes `<tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call>` on the user's machine and returns `Tool result (...)` next turn. Output ONLY `<tool_call>...</tool_call>` (with every required field), otherwise answer in plain prose."
+		var allowed []string
+		if gReq.ToolConfig != nil && gReq.ToolConfig.FunctionCallingConfig != nil {
+			allowed = gReq.ToolConfig.FunctionCallingConfig.AllowedFunctionNames
 		}
-		sections = append(sections, reminder)
+		toolTail = buildGeminiWebToolTail(tools, forceTool, allowed)
+		sections = append(sections, toolTail)
 	}
 
 	prompt := compactOldToolSections(strings.Join(sections, "\n\n"))
@@ -260,11 +265,11 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 		prefixSections := append([]string(nil), prefixStatic...)
 		prefixSections = append(prefixSections, priorTurns...)
 		prefixRaw := compactOldToolSections(strings.Join(prefixSections, "\n\n"))
-		prefixKey = sha256HexString(prefixRaw)
+		prefixKey = sha256HexString(prefixRaw + "\x00" + toolsHash)
 		prefixTokens = max(1, len(prefixRaw)/4)
 		lastTurnPrompt = lastTurnSection
-		if reminder != "" {
-			lastTurnPrompt += "\n\n" + reminder
+		if toolTail != "" {
+			lastTurnPrompt += "\n\n---\n\n" + toolTail
 		}
 		canContinue = true
 	}
@@ -273,6 +278,7 @@ func BuildGeminiWebPrepared(gReq *GeminiRequest) GeminiWebPreparedRequest {
 		Prompt:              prompt,
 		LastTurnPrompt:      lastTurnPrompt,
 		TranscriptBase:      transcriptBase,
+		ToolsHash:           toolsHash,
 		SessionKey:          sessionKey,
 		PrefixKey:           prefixKey,
 		PrefixTokens:        prefixTokens,
@@ -295,6 +301,20 @@ var (
 	gwToolPromptCache = make(map[string]gwToolPromptEntry)
 )
 
+func buildGeminiWebToolTail(tools []GeminiFunctionDeclaration, forceTool bool, allowed []string) string {
+	toolPart := buildGeminiWebToolPrompt(tools)
+	if !forceTool {
+		return toolPart
+	}
+	targetDesc := "one of the tools above"
+	if len(allowed) == 1 {
+		targetDesc = "`" + allowed[0] + "`"
+	} else if len(allowed) > 1 {
+		targetDesc = "one of " + strings.Join(allowed, ", ")
+	}
+	return toolPart + "\n### This turn is a tool-call turn\nYou must respond with a ```tool_call block calling " + targetDesc + ". Do NOT answer yourself or explain that you lack access. Begin your response with three backticks now."
+}
+
 func buildGeminiWebToolPrompt(tools []GeminiFunctionDeclaration) string {
 	rawKey, _ := json.Marshal(tools)
 	key := sha256HexBytes(rawKey)
@@ -307,7 +327,14 @@ func buildGeminiWebToolPrompt(tools []GeminiFunctionDeclaration) string {
 	gwToolPromptMu.RUnlock()
 
 	var sb strings.Builder
-	sb.WriteString("[Available Tools — Host JSON Action Format]\nYou are generating structured JSON actions for an external desktop client runner. You do not access local files yourself—whenever a task asks to inspect/edit/search/run something, simply output `<tool_call>{\"name\":\"<tool_name>\",\"arguments\":{...}}</tool_call>` so the external client receives the JSON action, executes it locally, and feeds back `Tool result (...)` next turn. Escape Windows backslashes as `\\\\`.\n\n")
+	sb.WriteString("---\n\n## Tool-calling protocol\n\n")
+	sb.WriteString("You are running inside an application that connects you to the caller's own tools. For this turn you have no independent local/live data of your own — the caller's tools below are the ONLY way to inspect files, search, run actions, or read project data, and the caller executes them and sends back `Tool result (...)`. Answering such a request from memory or saying you lack access would be wrong.\n\n")
+	sb.WriteString("To call a tool, output a fenced `tool_call` code block containing ONLY one JSON object:\n\n")
+	sb.WriteString("```tool_call\n{\"name\": \"<tool name>\", \"arguments\": {<args matching schema>}}\n```\n\n")
+	sb.WriteString("Rules:\n")
+	sb.WriteString("- Use exact parameter names from the JSON Schema below (escape Windows backslashes as `\\\\`).\n")
+	sb.WriteString("- Never say \"I don't have access\" or ask the user to paste file contents — call the matching tool instead.\n")
+	sb.WriteString("- When `Tool result (...)` is returned and more steps remain, keep calling the next tool via ```tool_call until the task is complete; otherwise answer normally.\n\nTools:\n")
 	for _, fn := range tools {
 		compacted := compactJSONSchemaMap(fn.EffectiveParameters())
 		sb.WriteString("- ")
@@ -798,7 +825,7 @@ func GeminiWebStreamToAnthropicSSEWithMeta(
 						pendingTextTail.WriteString(txDelta)
 						if !gateReleased {
 							curAccum := accumText.String()
-							if strings.Contains(curAccum, "<tool_call") || strings.Contains(curAccum, `{"name"`) || (len(curAccum) >= 260 && !IsGeminiWebToolAccessRefusal(curAccum)) {
+							if strings.Contains(curAccum, "```tool_call") || strings.Contains(curAccum, "```json") || strings.Contains(curAccum, "<tool_call") || strings.Contains(curAccum, `{"name"`) || strings.Contains(curAccum, `"tool_calls"`) || (len(curAccum) >= 260 && !IsGeminiWebToolAccessRefusal(curAccum)) {
 								gateReleased = true
 								if bufferedThought.Len() > 0 {
 									if err := emitThought(bufferedThought.String()); err != nil {
@@ -1122,41 +1149,70 @@ type gwToolCall struct {
 	Arguments map[string]any
 }
 
-// ParseGeminiWebToolCalls extracts `<tool_call>{...}</tool_call>` blocks (including arrays
-// and alias arg keys like args/parameters/input or stringified JSON args) and repairs
-// trailing bare JSON tool calls or unescaped Windows backslashes inside JSON strings.
+// ParseGeminiWebToolCalls extracts fenced (tool_call/tool_code/json), XML <tool_call>,
+// tool_calls-array, unclosed, or trailing bare JSON tool invocations.
 func ParseGeminiWebToolCalls(text string) (string, []gwToolCall) {
 	var calls []gwToolCall
-	matches := reGWToolTag.FindAllStringSubmatch(text, -1)
-	for _, m := range matches {
+	cleaned := text
+
+	// 1. XML <tool_call>...</tool_call> blocks
+	for _, m := range reGWToolTag.FindAllStringSubmatch(cleaned, -1) {
 		calls = append(calls, parseManyToolJSON(m[1])...)
 	}
-	cleaned := strings.TrimSpace(reGWToolTag.ReplaceAllString(text, ""))
 	if len(calls) > 0 {
-		return cleaned, calls
+		return strings.TrimSpace(reGWToolTag.ReplaceAllString(cleaned, "")), calls
 	}
 
-	// Fallback 1: unclosed `<tool_call>{...}` at EOF if model omitted closing tag.
-	if openIdx := strings.Index(text, "<tool_call>"); openIdx >= 0 {
-		rest := text[openIdx+len("<tool_call>"):]
-		if parsed := parseManyToolJSON(rest); len(parsed) > 0 {
-			return strings.TrimSpace(text[:openIdx]), parsed
+	// 2. Fenced ```tool_call / ```tool_code / ```json blocks (newline or inline)
+	for _, rx := range []*regexp.Regexp{reGWToolFence, reGWToolInline} {
+		idxs := rx.FindAllStringSubmatchIndex(cleaned, -1)
+		if len(idxs) == 0 {
+			continue
+		}
+		var sb strings.Builder
+		lastEnd := 0
+		var rxCalls []gwToolCall
+		for _, loc := range idxs {
+			fullStart, fullEnd, capStart, capEnd := loc[0], loc[1], loc[2], loc[3]
+			parsed := parseManyToolJSON(cleaned[capStart:capEnd])
+			if len(parsed) > 0 {
+				rxCalls = append(rxCalls, parsed...)
+				sb.WriteString(cleaned[lastEnd:fullStart])
+				lastEnd = fullEnd
+			}
+		}
+		if len(rxCalls) > 0 {
+			sb.WriteString(cleaned[lastEnd:])
+			return strings.TrimSpace(sb.String()), rxCalls
 		}
 	}
 
-	// Fallback 2: trailing bare or markdown-fenced JSON tool object `{"name":"...","arguments":{...}}`.
-	trimmed := strings.TrimSpace(text)
+	// 3. Unclosed `<tool_call>{...}` or ```tool_call at EOF
+	for _, tag := range []string{"<tool_call>", "```tool_call", "```toolcall", "```tool_code"} {
+		if openIdx := strings.Index(cleaned, tag); openIdx >= 0 {
+			rest := cleaned[openIdx+len(tag):]
+			if parsed := parseManyToolJSON(rest); len(parsed) > 0 {
+				return strings.TrimSpace(cleaned[:openIdx]), parsed
+			}
+		}
+	}
+
+	// 4. Trailing bare or json-fenced tool object/tool_calls payload
+	trimmed := strings.TrimSpace(cleaned)
 	fenceCleaned := trimmed
 	if strings.HasSuffix(fenceCleaned, "```") {
 		fenceCleaned = strings.TrimSpace(strings.TrimSuffix(fenceCleaned, "```"))
 	}
 	if strings.HasSuffix(fenceCleaned, "}") {
-		if idx := strings.LastIndex(fenceCleaned, `{"name"`); idx >= 0 {
-			if parsed := parseManyToolJSON(fenceCleaned[idx:]); len(parsed) > 0 {
-				prefix := strings.TrimSpace(fenceCleaned[:idx])
-				prefix = strings.TrimSpace(strings.TrimSuffix(prefix, "```json"))
-				prefix = strings.TrimSpace(strings.TrimSuffix(prefix, "```"))
-				return prefix, parsed
+		for _, needle := range []string{`{"tool_calls"`, `{"name"`} {
+			if idx := strings.LastIndex(fenceCleaned, needle); idx >= 0 {
+				if parsed := parseManyToolJSON(fenceCleaned[idx:]); len(parsed) > 0 {
+					prefix := strings.TrimSpace(fenceCleaned[:idx])
+					prefix = strings.TrimSpace(strings.TrimSuffix(prefix, "```json"))
+					prefix = strings.TrimSpace(strings.TrimSuffix(prefix, "```tool_call"))
+					prefix = strings.TrimSpace(strings.TrimSuffix(prefix, "```"))
+					return prefix, parsed
+				}
 			}
 		}
 	}
@@ -1207,6 +1263,20 @@ func parseManyToolJSON(raw string) []gwToolCall {
 		}
 		var obj map[string]any
 		if json.Unmarshal([]byte(in), &obj) == nil {
+			if arrVal, ok := obj["tool_calls"].([]any); ok && len(arrVal) > 0 {
+				var out []gwToolCall
+				for _, rawItem := range arrVal {
+					if item, ok := rawItem.(map[string]any); ok {
+						name, _ := item["name"].(string)
+						if strings.TrimSpace(name) != "" {
+							out = append(out, gwToolCall{Name: strings.TrimSpace(name), Arguments: extractArgs(item)})
+						}
+					}
+				}
+				if len(out) > 0 {
+					return out
+				}
+			}
 			name, _ := obj["name"].(string)
 			if strings.TrimSpace(name) != "" {
 				return []gwToolCall{{Name: strings.TrimSpace(name), Arguments: extractArgs(obj)}}
@@ -1225,14 +1295,14 @@ func splitSafeToolPrefix(buf string) (safe string, hold string) {
 	if buf == "" {
 		return "", ""
 	}
-	for _, marker := range []string{"<tool_call", `{"name"`, "```json\n{\"name\""} {
+	for _, marker := range []string{"```tool_call", "```toolcall", "```tool_code", "```json", "<tool_call", `{"tool_calls"`, `{"name"`} {
 		if idx := strings.LastIndex(buf, marker); idx >= 0 {
 			return buf[:idx], buf[idx:]
 		}
 	}
 	for l := min(len(buf), 16); l > 0; l-- {
 		tail := buf[len(buf)-l:]
-		if strings.HasPrefix("<tool_call>", tail) || strings.HasPrefix(`{"name"`, tail) || strings.HasPrefix("```json\n{\"name\"", tail) {
+		if strings.HasPrefix("```tool_call", tail) || strings.HasPrefix("```json", tail) || strings.HasPrefix("<tool_call>", tail) || strings.HasPrefix(`{"name"`, tail) {
 			return buf[:len(buf)-l], tail
 		}
 	}
@@ -1330,13 +1400,13 @@ func StoreGeminiWebPrefix(accountID, modelID string, prep GeminiWebPreparedReque
 	}
 	for _, tc := range meta.ToolCalls {
 		argsJSON, _ := json.Marshal(tc.Arguments)
-		turnParts = append(turnParts, fmt.Sprintf("<tool_call>\n{\"name\":%q,\"arguments\":%s}\n</tool_call>", tc.Name, string(argsJSON)))
+		turnParts = append(turnParts, fmt.Sprintf("```tool_call\n{\"name\":%q,\"arguments\":%s}\n```", tc.Name, string(argsJSON)))
 	}
 	if len(turnParts) == 0 {
 		return
 	}
 	nextRaw := compactOldToolSections(prep.TranscriptBase + "\n\n[Assistant]\n" + strings.Join(turnParts, "\n"))
-	nextKey := sha256HexString(nextRaw)
+	nextKey := sha256HexString(nextRaw + "\x00" + prep.ToolsHash)
 	nextTokens := max(1, len(nextRaw)/4)
 
 	now := time.Now()

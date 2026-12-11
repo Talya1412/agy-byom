@@ -106,7 +106,7 @@ func (s *Server) executeGeminiWebTarget(
 				}
 			}
 			if toolNudged {
-				promptToSend += "\n\n[FORMAT CORRECTION — STRUCTURED JSON ACTION REQUIRED]\nDo NOT apologize or say you cannot access local files—you are NOT accessing them yourself; you are only emitting a structured JSON action object for the user's client application. Output ONLY `<tool_call>{\"name\":\"<tool_name>\",\"arguments\":{...}}</tool_call>` right now."
+				promptToSend += "\n\n### Tool-Call Required\nYour response must invoke the appropriate tool from the Tools list using a fenced ```tool_call JSON block. Do NOT explain or say you lack access. Begin your response with three backticks now."
 			}
 
 			reqFiles, upErr := protocol.UploadGeminiWebAttachments(ctx, sess, attsToSend)

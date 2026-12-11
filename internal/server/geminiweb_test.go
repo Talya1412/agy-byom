@@ -229,11 +229,11 @@ func TestGeminiWebPrefixCache1050RetryAndSyncCheck(t *testing.T) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(makeFrame(`<tool_call>{"name":"ping_check","arguments":{"message":"ok"}}</tool_call>`, ""))), Header: make(http.Header), Request: r}, nil
 			}
 			// Simulate initial local-access refusal when tools exist, then tool call on nudge retry!
-			if strings.Contains(lastPrompt, "[Available Tools") && !strings.Contains(lastPrompt, "FORMAT CORRECTION") && strings.Contains(lastPrompt, "tool_nudge_test") {
+			if strings.Contains(lastPrompt, "Tool-calling protocol") && !strings.Contains(lastPrompt, "Tool-Call Required") && strings.Contains(lastPrompt, "tool_nudge_test") {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(makeFrame("Tôi không có quyền truy cập trực tiếp vào hệ thống tệp trên máy bạn.", ""))), Header: make(http.Header), Request: r}, nil
 			}
-			if strings.Contains(lastPrompt, "FORMAT CORRECTION") && strings.Contains(lastPrompt, "tool_nudge_test") {
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(makeFrame(`<tool_call>{"name":"read_file","arguments":{"Path":"tool_nudge_test.go"}}</tool_call>`, ""))), Header: make(http.Header), Request: r}, nil
+			if strings.Contains(lastPrompt, "Tool-Call Required") && strings.Contains(lastPrompt, "tool_nudge_test") {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(makeFrame("```tool_call\n{\"name\":\"read_file\",\"arguments\":{\"Path\":\"tool_nudge_test.go\"}}\n```", ""))), Header: make(http.Header), Request: r}, nil
 			}
 			// Chat probe test
 			if strings.Contains(lastPrompt, "Reply with exactly: OK") {

@@ -62,6 +62,11 @@ func TestParseGeminiWebToolCallsAndWindowsBackslash(t *testing.T) {
 	if len(uCalls) != 1 || uCalls[0].Name != "read_file" || uCalls[0].Arguments["Path"] != "b.go" {
 		t.Fatalf("unclosed tool_call fallback failed: %+v", uCalls)
 	}
+	tcFence := "Checking config.\n```tool_call\n{\"tool_calls\":[{\"name\":\"read_file\",\"arguments\":{\"Path\":\"c.go\"}}]}\n```"
+	tcClean, tcCalls := ParseGeminiWebToolCalls(tcFence)
+	if len(tcCalls) != 1 || tcCalls[0].Name != "read_file" || tcCalls[0].Arguments["Path"] != "c.go" || tcClean != "Checking config." {
+		t.Fatalf("tool_call fence failed: clean=%q calls=%+v", tcClean, tcCalls)
+	}
 }
 
 func TestGeminiWebStreamToAnthropicSSEAndToolUse(t *testing.T) {
