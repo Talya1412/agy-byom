@@ -1409,8 +1409,11 @@ func IsGeminiWebToolAccessRefusal(text string) bool {
 		"don't have access to the `",
 		"do not have access to the `",
 		"cannot access your local",
+		"cannot access local",
 		"can't access your local",
+		"can't access local",
 		"unable to access your local",
+		"unable to access local",
 		"cannot read file",
 		"can't read file",
 		"don't have access to file",
@@ -1425,8 +1428,10 @@ func IsGeminiWebToolAccessRefusal(text string) bool {
 			return true
 		}
 	}
-	if (strings.Contains(lower, "cannot read") || strings.Contains(lower, "can't read")) &&
-		(strings.Contains(lower, "directly") || strings.Contains(lower, "filesystem") || strings.Contains(lower, "paste")) {
+	if (strings.Contains(lower, "cannot access") || strings.Contains(lower, "can't access") ||
+		strings.Contains(lower, "don't have access") || strings.Contains(lower, "do not have access") ||
+		strings.Contains(lower, "cannot read") || strings.Contains(lower, "can't read")) &&
+		(strings.Contains(lower, "directly") || strings.Contains(lower, "filesystem") || strings.Contains(lower, "local") || strings.Contains(lower, "paste")) {
 		return true
 	}
 	return false
