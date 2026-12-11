@@ -1,0 +1,102 @@
+package protocol
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"unicode/utf16"
+)
+
+func TestBuildGeminiWebPreparedAndCompaction(t *testing.T) {
+	gReq := &GeminiRequest{
+		SystemInstruction: &GeminiContent{Parts: []GeminiPart{{Text: "Be concise."}}},
+		Tools: []GeminiTool{{FunctionDeclarations: []GeminiFunctionDeclaration{{
+			Name:        "read_file",
+			Description: "Read a file",
+			Parameters: map[string]any{
+				"$schema":              "http://json-schema.org/draft-07/schema#",
+				"title":                "ReadArgs",
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties":           map[string]any{"path": map[string]any{"type": "string"}},
+				"required":             []string{"path"},
+			},
+		}}}},
+		Contents: []GeminiContent{{
+			Role:  "user",
+			Parts: []GeminiPart{{Text: "Check C:\\temp\\a.txt"}},
+		}},
+	}
+	prep := BuildGeminiWebPrepared(gReq)
+	if !prep.HasTools || len(prep.ToolNames) != 1 || prep.ToolNames[0] != "read_file" {
+		t.Fatalf("unexpected prepared tools: %+v", prep)
+	}
+	if strings.Contains(prep.Prompt, "$schema") || strings.Contains(prep.Prompt, "additionalProperties") {
+		t.Fatalf("schema noise was not stripped:\n%s", prep.Prompt)
+	}
+}
+
+func TestParseGeminiWebToolCallsAndWindowsBackslash(t *testing.T) {
+	reply := "Checking file now.\n<tool_call>\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"C:\\Users\\hoang\\demo.txt\"}}\n</tool_call>"
+	cleaned, calls := ParseGeminiWebToolCalls(reply)
+	if len(calls) != 1 || calls[0].Name != "read_file" {
+		t.Fatalf("expected 1 tool call, got %+v", calls)
+	}
+	if got := calls[0].Arguments["path"]; got != `C:\Users\hoang\demo.txt` {
+		t.Fatalf("unexpected Windows path: %v", got)
+	}
+	if cleaned != "Checking file now." {
+		t.Fatalf("unexpected cleaned text: %q", cleaned)
+	}
+}
+
+func TestGeminiWebStreamToAnthropicSSEAndToolUse(t *testing.T) {
+	inner, _ := json.Marshal([]any{
+		nil,
+		[]any{"c_1", "r_1"},
+		nil,
+		nil,
+		[]any{
+			func() []any {
+				c := make([]any, 38)
+				c[0] = "rc_1"
+				c[1] = []any{`I will inspect that. <tool_call>{"name":"read_file","arguments":{"path":"a.go"}}</tool_call>`}
+				c[8] = []any{2}
+				c[37] = []any{[]any{"Need to read a.go first."}}
+				return c
+			}(),
+		},
+	})
+	outer, _ := json.Marshal([]any{[]any{"wrb.fr", nil, string(inner)}})
+	frame := ")]}'\n" + itoaGW(len(utf16.Encode([]rune("\n"+string(outer))))) + "\n" + string(outer)
+
+	var sse bytes.Buffer
+	err := GeminiWebStreamToAnthropicSSE(context.Background(), strings.NewReader(frame), &sse, "gemini-auto", true, true, 12)
+	if err != nil {
+		t.Fatalf("stream failed: %v", err)
+	}
+	out := sse.String()
+	if !strings.Contains(out, `"type":"thinking_delta"`) || !strings.Contains(out, `"name":"read_file"`) || !strings.Contains(out, `"stop_reason":"tool_use"`) {
+		t.Fatalf("missing expected SSE blocks:\n%s", out)
+	}
+}
+
+func TestGeminiWebErrorCode1037MapsTo429(t *testing.T) {
+	errFrame := []any{nil, nil, nil, nil, nil, []any{nil, nil, []any{[]any{nil, []any{1037}}}}}
+	outer, _ := json.Marshal([]any{errFrame})
+	raw := ")]}'\n" + itoaGW(len(utf16.Encode([]rune("\n"+string(outer))))) + "\n" + string(outer)
+	_, err := GeminiWebStreamToAnthropic(context.Background(), io.NopCloser(strings.NewReader(raw)), "gemini-auto", false, false, 10)
+	up, ok := err.(*GeminiWebUpstreamError)
+	if !ok || up.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 GeminiWebUpstreamError, got %T (%v)", err, err)
+	}
+}
+
+func itoaGW(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}

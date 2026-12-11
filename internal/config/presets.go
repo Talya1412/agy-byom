@@ -46,6 +46,7 @@ func ProviderPresets() map[string]PresetDefinition {
 		"llamacpp":         providerPreset("llamacpp", "llama.cpp (Local)", "openai-compatible", "none", "http://127.0.0.1:8080/v1", "local-model", false, 128000, 16384),
 		"chatgpt":          providerPreset("chatgpt", "ChatGPT Subscription", "openai-responses", "chatgpt-oauth", "https://api.openai.com/v1", "gpt-5.4", true, 400000, 128000, "text", "image"),
 		"kiro":             providerPreset("kiro", "Kiro", "kiro", "none", "https://kiro.dev", "auto", true, 200000, 64000, "text", "image"),
+		"gemini-web":       providerPreset("gemini-web", "Gemini Web (Firefox / Cookie)", "gemini-web", "none", "https://gemini.google.com", "gemini-auto", true, 1000000, 65536, "text", "image"),
 		"nvidia":           providerPreset("nvidia", "NVIDIA NIM", "openai-compatible", "bearer", "https://integrate.api.nvidia.com/v1", "", false, 0, 0),
 		"mistral":          providerPreset("mistral", "Mistral", "openai-compatible", "bearer", "https://api.mistral.ai/v1", "", false, 0, 0),
 		"codestral":        providerPreset("codestral", "Codestral", "openai-compatible", "bearer", "https://codestral.mistral.ai/v1", "", false, 0, 0),

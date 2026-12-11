@@ -30,6 +30,7 @@ type Server struct {
 	cloudCode  *cloudCodeClient
 	siwc       *auth.SIWCManager
 	kiroSignIn *auth.KiroSignIn
+	geminiWeb  *auth.GeminiWebManager
 	kiroUsage  struct {
 		sync.Mutex
 		at   time.Time
@@ -123,6 +124,7 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 	s.siwc = auth.NewSIWCManager(accountsPath, s.httpClient)
 	auth.SetKiroAccountPath(filepath.Join(filepath.Dir(store.Path()), "kiro", "kiro-auth-token.json"))
 	s.kiroSignIn = auth.NewKiroSignIn()
+	s.geminiWeb = auth.NewGeminiWebManager(filepath.Join(filepath.Dir(store.Path()), "gemini_web_accounts.json"))
 
 	s.registerRoutes()
 	if updateCheckAutoStartEnabled() {
@@ -186,6 +188,10 @@ func (s *Server) CheckForUpdate(ctx context.Context) version.UpdateInfo {
 
 func (s *Server) SIWC() *auth.SIWCManager {
 	return s.siwc
+}
+
+func (s *Server) GeminiWeb() *auth.GeminiWebManager {
+	return s.geminiWeb
 }
 
 func (s *Server) Handler() http.Handler {
@@ -272,6 +278,22 @@ func (s *Server) registerRoutes() {
 		}
 	}))
 	s.mux.HandleFunc("/api/v1/kiro/signout", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleKiroSignOut)))
+	s.mux.HandleFunc("/api/v1/gemini-web/accounts", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleGeminiWebAccounts)))
+	s.mux.HandleFunc("/api/v1/gemini-web/import", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleGeminiWebImport)))
+	s.mux.HandleFunc("/api/v1/gemini-web/import-firefox", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleGeminiWebImportFirefox)))
+	s.mux.HandleFunc("/api/v1/gemini-web/refresh", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleGeminiWebRefresh)))
+	s.mux.HandleFunc("/api/v1/gemini-web/pool", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleGeminiWebPool)))
+	s.mux.HandleFunc("/api/v1/gemini-web/toggle", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleGeminiWebToggle)))
+	s.mux.HandleFunc("/api/v1/gemini-web/remove", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleGeminiWebRemove)))
+	s.mux.HandleFunc("/api/v1/gemini-web/reset-cooldown", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleGeminiWebResetCooldown)))
+	s.mux.HandleFunc("/api/v1/gemini-web/models", s.protectAdminAPI(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodPost:
+			s.handleGeminiWebModels(w, r)
+		default:
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		}
+	}))
 	s.mux.HandleFunc("/api/v1/antigravity/sync", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleAntigravitySync)))
 	s.mux.HandleFunc("/api/v1/events", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleLiveEvents)))
 	s.mux.HandleFunc("/api/v1/metrics/reset", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleResetMetrics)))
