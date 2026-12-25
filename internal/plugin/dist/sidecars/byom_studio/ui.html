@@ -2057,7 +2057,8 @@ function mergeSearchAIProviderDraft(prov) {
   }
   const remoteBuiltin = searchAIBuiltinModel(prov);
   if (!remoteBuiltin) return;
-  const mi = existing.models.findIndex((m) => m.id === remoteBuiltin.id || m.alias === 'google-search-ai');
+  let mi = existing.models.findIndex((m) => m.id === remoteBuiltin.id);
+  if (mi < 0) mi = existing.models.findIndex((m) => m.alias === 'google-search-ai');
   if (mi < 0) {
     existing.models.push(remoteBuiltin);
     return;
