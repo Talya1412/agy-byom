@@ -2065,6 +2065,11 @@ function mergeSearchAIProviderDraft(prov) {
   }
   existing.models[mi].emulatedTools = remoteBuiltin.emulatedTools;
   existing.models[mi].supportsTools = remoteBuiltin.supportsTools;
+  existing.models[mi].reasoning = remoteBuiltin.reasoning;
+  existing.models[mi].thinking = remoteBuiltin.thinking;
+  if (existing.models[mi].contextWindow === 32000) {
+    existing.models[mi].contextWindow = remoteBuiltin.contextWindow;
+  }
 }
 
 function removeSearchAIProviderDraft() {
