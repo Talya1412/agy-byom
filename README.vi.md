@@ -44,7 +44,7 @@ Mục 6 trong [Điều khoản bổ sung của Antigravity](https://antigravity.
 - **Mọi giao thức provider:** Anthropic Messages (`/v1/messages`, điểm ngắt prompt cache trượt, adaptive thinking), OpenAI Chat Completions và OpenAI Responses API.
 - **Pool nhiều tài khoản ChatGPT Subscription** (Free/Plus/Pro qua Codex OAuth hoặc nhập `~/.codex/auth.json`): xoay vòng Fill-First / Round-Robin với sticky window giữ cache nóng, tự động cooldown khi gặp 429, và thanh quota trực tiếp từng tài khoản kèm đếm ngược reset.
 - **Kiro subscription:** đăng nhập qua trình duyệt hoặc dùng lại phiên `kiro-cli` / Kiro IDE, kèm mức dùng credit trực tiếp và thời điểm reset trong Studio.
-- **Google Search AI Mode Browser Bridge:** thêm Google Search AI Mode vào picker qua Chrome profile tách biệt và CDP bridge loopback, có tùy chọn giả lập tool dạng text chỉ-đọc `read_file` / `list_directory`.
+- **Google Search AI Mode Browser Bridge:** thêm Google Search AI Mode Hydrogen/Helium/Neon/Carbon vào picker qua Chrome profile tách biệt và CDP bridge loopback, có tùy chọn giả lập tool Antigravity dạng native.
 - **Orchestrator + Executor + `/swarm`:** pha trộn tự do BYOM với model gốc; `ReplayCache` phía server có giới hạn thay cho `thoughtSignature` của Gemini, tránh lỗi HTTP 400 `INVALID_THOUGHT_SIGNATURE` khi đổi model.
 - **Định tuyến subagent tùy chọn & mức thinking mở rộng:** gán model/effort riêng cho 9 chế độ subagent (`Research`, `Browser`, `Self`, `Swarm`, `Image generator`, `Run workflow`, `Teamwork`, `Boost`, `Find skills`) kèm thống kê `BySubagent` trong Studio, hỗ trợ effort `max`/`ultra` có tự clamp theo từng provider, và mở rộng lên 979 slot placeholder trong catalog.
 - **BYOM Studio 5 tab** (`Models`, `Usage`, `Connect`, `More`, `Advanced`) lấy style từ chính theme token của Antigravity — bật/tắt model tức thì, số liệu theo provider, và cả trên trình duyệt tại `/studio`.
@@ -135,7 +135,7 @@ Các giá trị `--preset` được hỗ trợ: `anthropic`, `openai`, `openai-r
 
 1. Vào **BYOM Studio** → **Connect** → **Google Search AI Mode**, đặt URL CDP loopback (mặc định `http://127.0.0.1:9222`; dùng `9333` nếu một Chrome khác đã chiếm `9222`) rồi bấm **Add / Save**.
 2. Bấm **Launch Chrome (Login)** và đăng nhập Google một lần trong Chrome profile tách biệt của agy-byom. Chrome hiển thị là chế độ đáng tin cậy. Bạn có thể bấm **Stop Chrome** rồi thử **Run Headless** với cùng profile đã đăng nhập, nhưng Google có thể báo AI Mode không khả dụng cho thiết bị/tài khoản headless; khi đó hãy dùng Chrome hiển thị.
-3. **Check Chrome** kiểm tra phiên CDP và **Test** gửi một prompt end-to-end nhỏ. Các tool giả lập chỉ-đọc (`read_file`, `list_directory`) bật mặc định và có thể tắt trước khi lưu.
+3. **Check Chrome** kiểm tra phiên CDP và **Test** gửi một prompt end-to-end nhỏ. Giả lập tool Antigravity bật mặc định và có thể tắt trước khi lưu. Model trong trình duyệt có thể yêu cầu bất kỳ tool nào Antigravity cung cấp, nhưng việc thực thi vẫn do Antigravity kiểm soát.
 
 Tương đương bằng CLI:
 
@@ -149,7 +149,7 @@ agy-byom search-ai stop            # đóng Chrome CDP headless khi xong
 agy-byom search-ai remove --sync
 ```
 
-> **Bảo mật & riêng tư:** Browser Bridge chỉ kết nối endpoint Chrome DevTools trên loopback và không đọc Google OAuth token. Prompt — gồm cả nội dung tệp hoặc thư mục trả về qua tool giả lập — được gửi tới Google Search trong browser profile đã đăng nhập và có thể được lưu trong lịch sử tìm kiếm của tài khoản Google đó. Chỉ bật Chrome Remote Debugging khi cần; bridge không vượt anti-bot hay CAPTCHA.
+> **Bảo mật & riêng tư:** Browser Bridge chỉ kết nối endpoint Chrome DevTools trên loopback và không đọc Google OAuth token. Prompt và kết quả tool — gồm cả nội dung tệp hoặc output lệnh trả về qua tool giả lập — được gửi tới Google Search trong browser profile đã đăng nhập và có thể được lưu trong lịch sử tìm kiếm của tài khoản Google đó. Chỉ bật Chrome Remote Debugging khi cần; bridge không vượt anti-bot hay CAPTCHA.
 
 ## Các lệnh CLI
 

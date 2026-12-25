@@ -44,7 +44,7 @@ Section 6 of [Antigravity's Additional Terms](https://antigravity.google/terms/)
 - **Any provider protocol:** Anthropic Messages (`/v1/messages`, sliding prompt-cache breakpoints, adaptive thinking), OpenAI Chat Completions, and OpenAI Responses API.
 - **Multi-account ChatGPT Subscription pool** (Free/Plus/Pro via Codex OAuth or `~/.codex/auth.json` import): Fill-First / Round-Robin rotation with a sticky cache window, automatic 429 cooldown, and live per-account quota bars with reset countdowns.
 - **Kiro subscription:** browser sign-in or `kiro-cli` / Kiro IDE session reuse, with live credit usage and reset timers in Studio.
-- **Google Search AI Mode Browser Bridge:** add Google Search AI Mode to the picker through an isolated Chrome profile and loopback CDP bridge, with optional read-only `read_file` / `list_directory` text-tool emulation.
+- **Google Search AI Mode Browser Bridge:** add Google Search AI Mode Hydrogen/Helium/Neon/Carbon to the picker through an isolated Chrome profile and loopback CDP bridge, with optional native-looking Antigravity tool emulation.
 - **Orchestrator + Executor + `/swarm`:** mix BYOM with native models freely; a bounded server-side `ReplayCache` replaces Gemini's `thoughtSignature`, avoiding cross-model `INVALID_THOUGHT_SIGNATURE` 400 errors.
 - **Opt-in subagent routing & extended thinking efforts:** route 9 recognized subagent modes (`Research`, `Browser`, `Self`, `Swarm`, `Image generator`, `Run workflow`, `Teamwork`, `Boost`, `Find skills`) to tailored models/efforts with `BySubagent` stats in Studio, use `max`/`ultra` thinking efforts with provider-aware clamping, and list up to 979 catalog placeholder slots.
 - **5-tab BYOM Studio** (`Models`, `Usage`, `Connect`, `More`, `Advanced`) styled from Antigravity's own theme tokens — instant model toggles, per-provider stats, also in a browser at `/studio`.
@@ -135,7 +135,7 @@ Supported `--preset` values: `anthropic`, `openai`, `openai-responses`, `openrou
 
 1. In **BYOM Studio** → **Connect** → **Google Search AI Mode**, set the loopback CDP URL (default `http://127.0.0.1:9222`; use `9333` if another Chrome already uses `9222`) and click **Add / Save**.
 2. Click **Launch Chrome (Login)** and sign in to Google once in the isolated agy-byom Chrome profile. Visible Chrome is the reliable mode. You can click **Stop Chrome** and try **Run Headless** with the same signed-in profile, but Google may say AI Mode is unavailable for headless devices/accounts; in that case use visible Chrome instead.
-3. **Check Chrome** verifies the CDP session and **Test** sends a small end-to-end prompt. Read-only emulated tools (`read_file`, `list_directory`) are enabled by default and can be turned off before saving.
+3. **Check Chrome** verifies the CDP session and **Test** sends a small end-to-end prompt. Antigravity tool emulation is enabled by default and can be turned off before saving. The browser model can request any tool Antigravity offers, but execution remains controlled by Antigravity.
 
 CLI equivalent:
 
@@ -149,7 +149,7 @@ agy-byom search-ai stop            # close headless Chrome CDP when done
 agy-byom search-ai remove --sync
 ```
 
-> **Security & privacy:** Browser Bridge only connects to loopback Chrome DevTools endpoints and never reads Google OAuth tokens. Prompts — including any file or directory text returned through emulated tools — are sent to Google Search in the signed-in browser profile and may be saved in that Google account's search history. Keep Chrome Remote Debugging enabled only while needed; the bridge does not bypass anti-bot or CAPTCHA checks.
+> **Security & privacy:** Browser Bridge only connects to loopback Chrome DevTools endpoints and never reads Google OAuth tokens. Prompts and tool results — including file contents or command output returned through emulated tools — are sent to Google Search in the signed-in browser profile and may be saved in that Google account's search history. Keep Chrome Remote Debugging enabled only while needed; the bridge does not bypass anti-bot or CAPTCHA checks.
 
 ## CLI commands
 
