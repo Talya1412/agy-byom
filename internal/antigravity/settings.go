@@ -331,12 +331,10 @@ func applyCustomModelsWithChange(cfg config.Config, path string) (bool, error) {
 			if uerr := json.Unmarshal(raw, &doc); uerr != nil {
 				return changed, fmt.Errorf("parse existing %s: %w", path, uerr)
 			}
-			if attempt == 0 {
-				bakPath := path + ".agy-byom.bak"
-				if _, berr := os.Stat(bakPath); errors.Is(berr, os.ErrNotExist) {
-					if werr := os.WriteFile(bakPath, raw, 0o600); werr != nil {
-						return changed, fmt.Errorf("write backup %s: %w", bakPath, werr)
-					}
+			bakPath := path + ".agy-byom.bak"
+			if _, berr := os.Stat(bakPath); errors.Is(berr, os.ErrNotExist) {
+				if werr := os.WriteFile(bakPath, raw, 0o600); werr != nil {
+					return changed, fmt.Errorf("write backup %s: %w", bakPath, werr)
 				}
 			}
 		} else if !errors.Is(rerr, os.ErrNotExist) {
