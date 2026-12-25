@@ -393,7 +393,8 @@ func (c *Client) waitForInput(ctx context.Context, cdp *cdpSession, sid string) 
 				return { blocked: true, reason: 'Google Search triggered a CAPTCHA or anti-bot check. Please resolve it manually in Chrome.' };
 			}
 			const pageText = ((document.querySelector('[role="main"], main, #main, #rcnt') || document.body)?.innerText || '');
-			if ((/AI Mode/i.test(pageText) && /available on this device or account/i.test(pageText)) || (/Chế độ AI/i.test(pageText) && /hiện chưa dùng được trên thiết bị hoặc tài khoản/i.test(pageText))) {
+			const aiUnavailable = (/AI Mode/i.test(pageText) && /(?:not available|isn['’]t available|currently unavailable|unavailable) on this device or account/i.test(pageText)) || (/Chế độ AI/i.test(pageText) && /hiện chưa dùng được trên thiết bị hoặc tài khoản/i.test(pageText));
+			if (aiUnavailable) {
 				return { blocked: true, reason: 'Google Search says AI Mode is unavailable on this device or account. If Chrome is headless, stop it and use visible Chrome instead.' };
 			}
 			const ta = document.querySelector('[role="main"] textarea, main textarea, textarea.ITIRGe, textarea');
@@ -485,9 +486,7 @@ func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid strin
 			const diag = { url: href, title: document.title || '', readyState: document.readyState || '', mainLen };
 			if (!main) return { ...diag, text: '', complete: false };
 			const pageText = (main.innerText || '').trim();
-			if ((/AI Mode/i.test(pageText) && /available on this device or account/i.test(pageText)) || (/Chế độ AI/i.test(pageText) && /hiện chưa dùng được trên thiết bị hoặc tài khoản/i.test(pageText))) {
-				return { ...diag, blocked: true, reason: 'Google Search says AI Mode is unavailable on this device or account. If Chrome is headless, stop it and use visible Chrome instead.' };
-			}
+			const aiUnavailable = (/AI Mode/i.test(pageText) && /(?:not available|isn['’]t available|currently unavailable|unavailable) on this device or account/i.test(pageText)) || (/Chế độ AI/i.test(pageText) && /hiện chưa dùng được trên thiết bị hoặc tài khoản/i.test(pageText));
 
 			let text = '';
 			let complete = false;
@@ -519,6 +518,12 @@ func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid strin
 						text = (clone.innerText || '').trim();
 					}
 				}
+			}
+
+			// Only an otherwise-unrecognized page may be classified as the unsupported-device
+			// error; a valid extracted answer must win even when it discusses availability.
+			if (!text && aiUnavailable) {
+				return { ...diag, blocked: true, reason: 'Google Search says AI Mode is unavailable on this device or account. If Chrome is headless, stop it and use visible Chrome instead.' };
 			}
 
 			// No broad page-text fallback: ordinary Google result or error page copy must
