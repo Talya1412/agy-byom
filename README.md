@@ -44,6 +44,7 @@ Section 6 of [Antigravity's Additional Terms](https://antigravity.google/terms/)
 - **Any provider protocol:** Anthropic Messages (`/v1/messages`, sliding prompt-cache breakpoints, adaptive thinking), OpenAI Chat Completions, and OpenAI Responses API.
 - **Multi-account ChatGPT Subscription pool** (Free/Plus/Pro via Codex OAuth or `~/.codex/auth.json` import): Fill-First / Round-Robin rotation with a sticky cache window, automatic 429 cooldown, and live per-account quota bars with reset countdowns.
 - **Kiro subscription:** browser sign-in or `kiro-cli` / Kiro IDE session reuse, with live credit usage and reset timers in Studio.
+- **Google Search AI Mode Browser Bridge:** add Google Search AI Mode to the picker through an isolated Chrome profile and loopback CDP bridge, with optional read-only `read_file` / `list_directory` text-tool emulation.
 - **Orchestrator + Executor + `/swarm`:** mix BYOM with native models freely; a bounded server-side `ReplayCache` replaces Gemini's `thoughtSignature`, avoiding cross-model `INVALID_THOUGHT_SIGNATURE` 400 errors.
 - **Opt-in subagent routing & extended thinking efforts:** route 9 recognized subagent modes (`Research`, `Browser`, `Self`, `Swarm`, `Image generator`, `Run workflow`, `Teamwork`, `Boost`, `Find skills`) to tailored models/efforts with `BySubagent` stats in Studio, use `max`/`ultra` thinking efforts with provider-aware clamping, and list up to 979 catalog placeholder slots.
 - **5-tab BYOM Studio** (`Models`, `Usage`, `Connect`, `More`, `Advanced`) styled from Antigravity's own theme tokens — instant model toggles, per-provider stats, also in a browser at `/studio`.
@@ -112,6 +113,7 @@ The gateway also checks for updates on its own: BYOM Studio shows a dismissible 
    - **Kiro subscription:** click **+ Sign in to Kiro** (Google, GitHub, AWS Builder ID, or IAM Identity Center), reuse an existing `kiro-cli` / Kiro IDE sign-in, or paste a `ksk_…` API key, then **Fetch models**. The card shows the account's plan and live credit use (`163.47 / 1,000 credits · 16.3% used`) with the next reset and **Refresh credits**; the same quota appears in `Usage`.
    - **Detect local:** scan localhost for running Ollama, LM Studio, vLLM, or llama.cpp servers.
    - **ChatGPT Sign-in:** **+ Add account** (or **Import `~/.codex`**) → **Fetch & add models**; add multiple accounts for automatic rotation.
+   - **Google Search AI Mode:** **Add / Save** the Browser Bridge model, launch the dedicated Chrome profile, sign in to Google once, then use headless mode for background answers.
 2. **Save & Apply** — restart Antigravity only when the panel says on-disk settings changed. Use **Models** for daily toggles and **Usage** for stats and live quotas.
 
 Prefer a browser tab? The same page is served at `http://127.0.0.1:24180/studio` (loopback only).
@@ -129,6 +131,25 @@ agy-byom doctor --json                               # health, sync state, live 
 
 Supported `--preset` values: `anthropic`, `openai`, `openai-responses`, `openrouter`, `deepseek`, `groq`, `together`, `fireworks`, `gemini`, `qwen`, `zai`, `kimi`, `kiro`, `ollama`, `lmstudio`, `chatgpt`.
 
+### Google Search AI Mode (Browser Bridge)
+
+1. In **BYOM Studio** → **Connect** → **Google Search AI Mode**, set the loopback CDP URL (default `http://127.0.0.1:9222`; use `9333` if another Chrome already uses `9222`) and click **Add / Save**.
+2. Click **Launch Chrome (Login)** and sign in to Google once in the isolated agy-byom Chrome profile. Afterwards, **Run Headless** starts the same profile for silent background use.
+3. **Check Chrome** verifies the CDP session and **Test** sends a small end-to-end prompt. Read-only emulated tools (`read_file`, `list_directory`) are enabled by default and can be turned off before saving.
+
+CLI equivalent:
+
+```bash
+agy-byom search-ai add --sync
+agy-byom search-ai launch          # visible dedicated profile for first Google sign-in
+agy-byom search-ai launch --headless
+agy-byom search-ai status --json
+agy-byom search-ai stop            # close visible or headless Chrome CDP
+agy-byom search-ai remove --sync
+```
+
+> **Security & privacy:** Browser Bridge only connects to loopback Chrome DevTools endpoints and never reads Google OAuth tokens. Prompts — including any file or directory text returned through emulated tools — are sent to Google Search in the signed-in browser profile and may be saved in that Google account's search history. Keep Chrome Remote Debugging enabled only while needed; the bridge does not bypass anti-bot or CAPTCHA checks.
+
 ## CLI commands
 
 All commands take the `agy-byom` prefix:
@@ -139,6 +160,7 @@ All commands take the `agy-byom` prefix:
 | `add-provider` / `detect-local [--add] [--sync]` | Add providers / scan local runtimes non-interactively |
 | `test-tools --provider <id>` | Verify function calling against Antigravity's tool format |
 | `chatgpt <login\|status\|models\|use\|logout>` | Manage ChatGPT OAuth accounts, pool rotation, and models |
+| `search-ai <add\|remove\|launch\|stop\|status>` | Configure Google Search AI Mode Browser Bridge and its Chrome profile |
 | `agy [--model ...]` | Isolated `agy` CLI session routed through the gateway |
 | `sync-antigravity [--remove] [--unlock-orchestrator]` | Apply or remove integration across App 2.0, IDE, and CLI |
 | `status` / `doctor [--json]` / `check-update` | Live status, upstream probes, and update check |
@@ -164,6 +186,7 @@ flowchart LR
     B --> D["Guardrails + Smart Router"]
     D --> E["Protocol Translator + ReplayCache\n(Anthropic / OpenAI Chat / Responses)"]
     E -->|"HTTPS + SSRF guard"| F["Your API Keys / Local LLMs / ChatGPT Pool"]
+    E -->|"Chrome CDP · loopback"| I["Google Search AI Mode Browser Bridge"]
     C -.->|"Direct OAuth passthrough"| G["Native Google / Claude / GPT"]
     B --> H["BYOM Studio (Models · Usage · Connect · More · Advanced) + MCP"]
 ```

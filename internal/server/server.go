@@ -18,6 +18,7 @@ import (
 	"agy-byom/internal/auth"
 	"agy-byom/internal/config"
 	"agy-byom/internal/router"
+	"agy-byom/internal/searchai"
 	"agy-byom/internal/telemetry"
 	"agy-byom/internal/version"
 )
@@ -27,6 +28,7 @@ type Server struct {
 	guard      *router.Guard
 	telemetry  *telemetry.Store
 	cloudCode  *cloudCodeClient
+	searchAI   *searchai.Client
 	siwc       *auth.SIWCManager
 	kiroSignIn *auth.KiroSignIn
 	kiroUsage  struct {
@@ -53,6 +55,7 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 		guard:             router.NewGuard(cfg.Guardrails),
 		telemetry:         tel,
 		cloudCode:         newCloudCodeClient(),
+		searchAI:          searchai.NewClient(),
 		geminiUpstreamURL: "https://generativelanguage.googleapis.com",
 		startedAt:         time.Now().UTC(),
 		mux:               http.NewServeMux(),
@@ -246,6 +249,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/events", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleLiveEvents)))
 	s.mux.HandleFunc("/api/v1/metrics/reset", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleResetMetrics)))
 	s.mux.HandleFunc("/api/v1/breaker/reset", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleResetBreaker)))
+	s.mux.HandleFunc("/api/v1/search-ai/configure", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleSearchAIConfigure)))
+	s.mux.HandleFunc("/api/v1/search-ai/remove", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleSearchAIRemove)))
+	s.mux.HandleFunc("/api/v1/search-ai/status", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleSearchAIStatus)))
+	s.mux.HandleFunc("/api/v1/search-ai/check", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleSearchAICheck)))
+	s.mux.HandleFunc("/api/v1/search-ai/launch-chrome", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleSearchAILaunchChrome)))
+	s.mux.HandleFunc("/api/v1/search-ai/stop-chrome", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleSearchAIStopChrome)))
 
 	// Gemini wire proxy endpoints
 	s.mux.HandleFunc("/studio", s.protectAdminAPI(s.handleStudioUI))

@@ -17,6 +17,7 @@ import (
 	"agy-byom/internal/auth"
 	"agy-byom/internal/config"
 	"agy-byom/internal/protocol"
+	"agy-byom/internal/searchai"
 	"agy-byom/internal/version"
 )
 
@@ -638,6 +639,31 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 
+	if isSearchAIProvider(prov) {
+		start := time.Now()
+		oResp, serr := s.searchAI.Complete(ctx, prov.BaseURL, modelID, []protocol.OpenAIMessage{{
+			Role:    "user",
+			Content: "Reply with exactly: OK",
+		}})
+		latencyMs := time.Since(start).Milliseconds()
+		if serr != nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": false, "providerId": prov.ID, "modelId": modelID,
+				"latencyMs": latencyMs, "error": serr.Error(),
+			})
+			return
+		}
+		reply := ""
+		if len(oResp.Choices) > 0 && oResp.Choices[0].Message != nil {
+			reply = oResp.Choices[0].Message.Content
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "providerId": prov.ID, "modelId": modelID,
+			"latencyMs": latencyMs, "reply": reply,
+		})
+		return
+	}
+
 	if prov.API == "kiro" {
 		gReq := &protocol.GeminiRequest{Contents: []protocol.GeminiContent{{
 			Role:  "user",
@@ -845,7 +871,11 @@ func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	probeTimeout := 25 * time.Second
+	if isSearchAIProvider(prov) {
+		probeTimeout = 45 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
 	defer cancel()
 
 	isSIWC := prov.AuthType == "chatgpt-oauth"
@@ -890,6 +920,63 @@ func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
 			DefaultMaxOut: 1024,
 		},
 		Stream: false,
+	}
+
+	if isSearchAIProvider(prov) {
+		for _, m := range prov.Models {
+			if strings.EqualFold(m.ID, modelID) {
+				tOpts.Model.EmulatedTools = append([]string(nil), m.EmulatedTools...)
+				break
+			}
+		}
+		if len(tOpts.Model.EmulatedTools) == 0 {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": false, "toolCalled": false, "providerId": prov.ID, "modelId": modelID,
+				"error": "Browser Bridge tool emulation is disabled; enable read-only emulated tools first",
+			})
+			return
+		}
+		gReq = &protocol.GeminiRequest{
+			Tools: []protocol.GeminiTool{{FunctionDeclarations: []protocol.GeminiFunctionDeclaration{{
+				Name:        "read_file",
+				Description: "Read a small text file.",
+				Parameters: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"path": map[string]any{"type": "string"}},
+					"required":   []string{"path"},
+				},
+			}}}},
+			ToolConfig: &protocol.GeminiToolConfig{FunctionCallingConfig: &protocol.GeminiFunctionCallingConfig{
+				Mode: "ANY", AllowedFunctionNames: []string{"read_file"},
+			}},
+			Contents: []protocol.GeminiContent{{Role: "user", Parts: []protocol.GeminiPart{{Text: "Call the read_file tool with path \"README.md\"."}}}},
+		}
+		oReq, err := protocol.GeminiToOpenAI(gReq, tOpts)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "providerId": prov.ID, "modelId": modelID, "error": err.Error()})
+			return
+		}
+		bridge := protocol.PrepareTextTools(oReq, gReq, tOpts.Model.EmulatedTools)
+		start := time.Now()
+		oResp, serr := s.searchAI.Complete(ctx, prov.BaseURL, modelID, oReq.Messages)
+		latencyMs := time.Since(start).Milliseconds()
+		toolCalled, toolName := false, ""
+		errMsg := ""
+		if serr != nil {
+			errMsg = serr.Error()
+		} else if derr := bridge.Decode(oResp); derr != nil {
+			errMsg = derr.Error()
+		} else if len(oResp.Choices) > 0 && oResp.Choices[0].Message != nil && len(oResp.Choices[0].Message.ToolCalls) > 0 {
+			toolCalled = true
+			toolName = oResp.Choices[0].Message.ToolCalls[0].Function.Name
+		} else {
+			errMsg = "Browser Bridge answered but did not emit a read_file tool request"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": toolCalled, "toolCalled": toolCalled, "toolName": toolName,
+			"providerId": prov.ID, "modelId": modelID, "latencyMs": latencyMs, "error": errMsg,
+		})
+		return
 	}
 
 	if prov.API == "kiro" {
@@ -1440,4 +1527,203 @@ func (s *Server) handleResetMetrics(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleResetBreaker(w http.ResponseWriter, _ *http.Request) {
 	s.guard.ResetAll()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleSearchAIConfigure(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CDPURL       string `json:"cdpUrl"`
+		EmulateTools *bool  `json:"emulateTools"`
+		Sync         bool   `json:"sync"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		return
+	}
+	cdpURL, err := searchai.NormalizeCDPURL(body.CDPURL)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	emulate := true
+	if body.EmulateTools != nil {
+		emulate = *body.EmulateTools
+	}
+	var emulated []string
+	if emulate {
+		emulated = []string{"read_file", "list_directory"}
+	}
+	prov := searchai.BuildProviderConfig(cdpURL, emulated)
+
+	cfg := s.store.Get()
+	replaced := false
+	for i := range cfg.Providers {
+		if cfg.Providers[i].ID == searchai.ProviderID {
+			cfg.Providers[i] = prov
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		cfg.Providers = append(cfg.Providers, prov)
+	}
+	if err := s.store.Save(cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	resp := map[string]any{"ok": true, "provider": prov, "cdpUrl": cdpURL}
+	if body.Sync {
+		st, serr := antigravity.ApplySync(s.store.Get())
+		if serr != nil {
+			resp["antigravity"] = antigravity.GetSyncStatus(s.store.Get())
+			resp["synced"] = false
+			resp["syncError"] = serr.Error()
+		} else {
+			resp["antigravity"] = st
+			resp["synced"] = true
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleSearchAIRemove(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Sync bool `json:"sync"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body)
+	}
+	cfg := s.store.Get()
+	filtered := make([]config.ProviderConfig, 0, len(cfg.Providers))
+	removed := false
+	for _, p := range cfg.Providers {
+		if p.ID == searchai.ProviderID {
+			removed = true
+			continue
+		}
+		filtered = append(filtered, p)
+	}
+	cfg.Providers = filtered
+	if err := s.store.Save(cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	resp := map[string]any{"ok": true, "removed": removed}
+	if body.Sync {
+		st, serr := antigravity.ApplySync(s.store.Get())
+		if serr != nil {
+			resp["antigravity"] = antigravity.GetSyncStatus(s.store.Get())
+			resp["synced"] = false
+			resp["syncError"] = serr.Error()
+		} else {
+			resp["antigravity"] = st
+			resp["synced"] = true
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) searchAIStatusPayload(ctx context.Context, override string) map[string]any {
+	cfg := s.store.Get()
+	cdpURL, err := searchai.ResolveCDPURL(cfg, override)
+	configured := false
+	enabled := false
+	var provider *config.ProviderConfig
+	for i := range cfg.Providers {
+		if cfg.Providers[i].ID == searchai.ProviderID {
+			configured = true
+			enabled = cfg.Providers[i].Enabled
+			provider = &cfg.Providers[i]
+			break
+		}
+	}
+	payload := map[string]any{
+		"ok": true, "configured": configured, "enabled": enabled,
+		"cdpUrl": cdpURL,
+	}
+	if provider != nil {
+		payload["provider"] = *provider
+	}
+	if err != nil {
+		payload["connected"] = false
+		payload["error"] = err.Error()
+		return payload
+	}
+	wsURL, wsErr := searchai.ResolveBrowserWSURL(ctx, cdpURL, "")
+	payload["connected"] = wsErr == nil && wsURL != ""
+	payload["wsUrl"] = wsURL
+	if wsErr != nil {
+		payload["error"] = wsErr.Error()
+	}
+	return payload
+}
+
+func (s *Server) handleSearchAIStatus(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.searchAIStatusPayload(ctx, r.URL.Query().Get("cdpUrl")))
+}
+
+func (s *Server) handleSearchAICheck(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CDPURL string `json:"cdpUrl"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.searchAIStatusPayload(ctx, body.CDPURL))
+}
+
+func (s *Server) handleSearchAILaunchChrome(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CDPURL   string `json:"cdpUrl"`
+		Headless bool   `json:"headless"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body)
+	}
+	cdpURL := strings.TrimSpace(body.CDPURL)
+	if cdpURL == "" {
+		for _, p := range s.store.Get().Providers {
+			if isSearchAIProvider(p) && strings.TrimSpace(p.BaseURL) != "" {
+				cdpURL = p.BaseURL
+				break
+			}
+		}
+	}
+	if cdpURL == "" {
+		cdpURL = searchai.DefaultCDP
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	res, err := searchai.LaunchDedicatedChrome(ctx, cdpURL, body.Headless)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSearchAIStopChrome(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CDPURL string `json:"cdpUrl"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body)
+	}
+	cdpURL, err := searchai.ResolveCDPURL(s.store.Get(), body.CDPURL)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+	if err := s.searchAI.CloseBrowser(ctx, cdpURL); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "cdpUrl": cdpURL, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cdpUrl": cdpURL, "stopped": true})
 }

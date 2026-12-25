@@ -1,0 +1,497 @@
+package searchai
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"agy-byom/internal/protocol"
+)
+
+const maxPromptChars = 12000
+
+// Client drives Google Search AI Mode in a background Chrome tab via a
+// persistent browser-level CDP WebSocket session.
+type Client struct {
+	mu             sync.Mutex
+	activePortPath string
+	cdp            *cdpSession
+	cdpWSURL       string
+}
+
+func NewClient() *Client {
+	return &Client{}
+}
+
+func (c *Client) resetSessionLocked() {
+	if c.cdp != nil {
+		_ = c.cdp.Close()
+		c.cdp = nil
+	}
+	c.cdpWSURL = ""
+}
+
+func (c *Client) ensureSessionLocked(ctx context.Context, cdpBaseURL string) (*cdpSession, error) {
+	wsURL, err := ResolveBrowserWSURL(ctx, cdpBaseURL, c.activePortPath)
+	if err != nil {
+		c.resetSessionLocked()
+		return nil, err
+	}
+	if c.cdp != nil && c.cdpWSURL == wsURL {
+		return c.cdp, nil
+	}
+	c.resetSessionLocked()
+	cdp, err := newCDPSession(ctx, wsURL)
+	if err != nil {
+		return nil, err
+	}
+	c.cdp = cdp
+	c.cdpWSURL = wsURL
+	return cdp, nil
+}
+
+// CloseBrowser asks the connected Chrome instance to exit and drops the local
+// CDP session either way.
+func (c *Client) CloseBrowser(ctx context.Context, cdpBaseURL string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cdp, err := c.ensureSessionLocked(ctx, cdpBaseURL)
+	if err != nil {
+		return err
+	}
+	_, err = cdp.call(ctx, "", "Browser.close", nil)
+	c.resetSessionLocked()
+	if err != nil {
+		checkCtx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+		_, checkErr := ResolveBrowserWSURL(checkCtx, cdpBaseURL, c.activePortPath)
+		cancel()
+		if checkErr != nil || (strings.Contains(err.Error(), "Browser.close") && strings.Contains(strings.ToLower(err.Error()), "eof")) {
+			return nil
+		}
+	}
+	return err
+}
+
+// FormatPrompt converts OpenAI messages into a compact prompt string bounded by
+// maxPromptChars, keeping system instructions and the latest user message.
+func FormatPrompt(messages []protocol.OpenAIMessage) string {
+	var sysParts []string
+	var turns []string
+
+	for _, m := range messages {
+		text := extractOpenAIMessageText(m.Content)
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(m.Role)) {
+		case "system":
+			sysParts = append(sysParts, text)
+		case "assistant":
+			turns = append(turns, "Assistant: "+text)
+		default:
+			turns = append(turns, "User: "+text)
+		}
+	}
+
+	if len(turns) == 1 && len(sysParts) == 0 {
+		out := strings.TrimPrefix(turns[0], "User: ")
+		if len(out) > maxPromptChars {
+			return truncatePromptBytes(out, maxPromptChars)
+		}
+		return out
+	}
+
+	sysBlock := ""
+	if len(sysParts) > 0 {
+		sysBlock = "Instructions:\n" + strings.Join(sysParts, "\n\n") + "\n\n"
+	}
+
+	// Keep the latest turn and as many recent turns as fit within maxPromptChars.
+	var kept []string
+	budget := maxPromptChars - len(sysBlock)
+	if budget < 1000 {
+		budget = 1000
+	}
+	used := 0
+	for i := len(turns) - 1; i >= 0; i-- {
+		t := turns[i]
+		if len(kept) > 0 && used+len(t)+2 > budget {
+			break
+		}
+		kept = append([]string{t}, kept...)
+		used += len(t) + 2
+	}
+
+	combined := sysBlock + strings.Join(kept, "\n\n")
+	if len(combined) > maxPromptChars {
+		combined = truncatePromptBytes(combined, maxPromptChars)
+	}
+	return strings.TrimSpace(combined)
+}
+
+func truncatePromptBytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	for maxBytes > 0 && (s[maxBytes]&0xC0) == 0x80 {
+		maxBytes--
+	}
+	return s[:maxBytes]
+}
+
+func extractOpenAIMessageText(content any) string {
+	switch v := content.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case []protocol.OpenAIContentPart:
+		var parts []string
+		for _, p := range v {
+			if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
+				parts = append(parts, p.Text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	default:
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return ""
+		}
+		var arr []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(raw, &arr) == nil {
+			var parts []string
+			for _, item := range arr {
+				if item.Type == "text" && strings.TrimSpace(item.Text) != "" {
+					parts = append(parts, item.Text)
+				}
+			}
+			return strings.Join(parts, "\n")
+		}
+		return ""
+	}
+}
+
+func (c *Client) Complete(ctx context.Context, cdpBaseURL, modelID string, messages []protocol.OpenAIMessage) (*protocol.OpenAIResponse, error) {
+	prompt := FormatPrompt(messages)
+	if strings.TrimSpace(prompt) == "" {
+		return nil, errors.New("empty prompt for Google Search AI Mode")
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	cdp, err := c.ensureSessionLocked(ctx, cdpBaseURL)
+	if err != nil {
+		return nil, err
+	}
+
+	escaped := url.QueryEscape(prompt)
+	directQuery := len(escaped) <= 1800
+	targetURL := "https://www.google.com/search?udm=50&q=."
+	if directQuery {
+		targetURL = "https://www.google.com/search?udm=50&q=" + escaped
+	}
+
+	createRes, err := cdp.call(ctx, "", "Target.createTarget", map[string]any{
+		"url":        targetURL,
+		"background": true,
+	})
+	if err != nil {
+		// Stale/dropped WebSocket session: reconnect once and retry.
+		c.resetSessionLocked()
+		cdp, err = c.ensureSessionLocked(ctx, cdpBaseURL)
+		if err != nil {
+			return nil, err
+		}
+		createRes, err = cdp.call(ctx, "", "Target.createTarget", map[string]any{
+			"url":        targetURL,
+			"background": true,
+		})
+		if err != nil {
+			c.resetSessionLocked()
+			return nil, fmt.Errorf("open background tab: %w", err)
+		}
+	}
+	var targetOut struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := json.Unmarshal(createRes, &targetOut); err != nil || targetOut.TargetID == "" {
+		return nil, errors.New("missing targetId from Chrome")
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if c.cdp != nil {
+			_, _ = c.cdp.call(closeCtx, "", "Target.closeTarget", map[string]any{"targetId": targetOut.TargetID})
+		}
+	}()
+
+	attachRes, err := cdp.call(ctx, "", "Target.attachToTarget", map[string]any{
+		"targetId": targetOut.TargetID,
+		"flatten":  true,
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "cdp recv") || strings.Contains(err.Error(), "cdp send") {
+			c.resetSessionLocked()
+		}
+		return nil, fmt.Errorf("attach to tab: %w", err)
+	}
+	var attachOut struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(attachRes, &attachOut); err != nil || attachOut.SessionID == "" {
+		return nil, errors.New("missing sessionId from Chrome")
+	}
+	sid := attachOut.SessionID
+
+	if !directQuery {
+		// Wait up to 12s for AI Mode textarea to be ready (or detect CAPTCHA/gate).
+		if err := c.waitForInput(ctx, cdp, sid); err != nil {
+			if strings.Contains(err.Error(), "cdp recv") || strings.Contains(err.Error(), "cdp send") {
+				c.resetSessionLocked()
+			}
+			return nil, err
+		}
+		if err := c.submitPrompt(ctx, cdp, sid, prompt); err != nil {
+			if strings.Contains(err.Error(), "cdp recv") || strings.Contains(err.Error(), "cdp send") {
+				c.resetSessionLocked()
+			}
+			return nil, err
+		}
+	}
+
+	replyText, err := c.waitForResponse(ctx, cdp, sid)
+	if err != nil {
+		if strings.Contains(err.Error(), "cdp recv") || strings.Contains(err.Error(), "cdp send") {
+			c.resetSessionLocked()
+		}
+		return nil, err
+	}
+
+	return &protocol.OpenAIResponse{
+		ID:    fmt.Sprintf("searchai-%d", time.Now().UnixMilli()),
+		Model: modelID,
+		Choices: []protocol.OpenAIChoice{{
+			Index:        0,
+			FinishReason: "stop",
+			Message: &protocol.OpenAIRespMsg{
+				Role:    "assistant",
+				Content: replyText,
+			},
+		}},
+	}, nil
+}
+
+func (c *Client) evalJSON(ctx context.Context, cdp *cdpSession, sid, expr string, dst any) error {
+	raw, err := cdp.call(ctx, sid, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"returnByValue": true,
+	})
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Result struct {
+			Value json.RawMessage `json:"value"`
+		} `json:"result"`
+		ExceptionDetails *struct {
+			Text string `json:"text"`
+		} `json:"exceptionDetails"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return err
+	}
+	if env.ExceptionDetails != nil {
+		return fmt.Errorf("page script error: %s", env.ExceptionDetails.Text)
+	}
+	if dst != nil && len(env.Result.Value) > 0 {
+		return json.Unmarshal(env.Result.Value, dst)
+	}
+	return nil
+}
+
+func (c *Client) waitForInput(ctx context.Context, cdp *cdpSession, sid string) error {
+	deadline := time.Now().Add(12 * time.Second)
+	for time.Now().Before(deadline) {
+		var state struct {
+			Blocked bool   `json:"blocked"`
+			Reason  string `json:"reason"`
+			Ready   bool   `json:"ready"`
+		}
+		err := c.evalJSON(ctx, cdp, sid, `(() => {
+			const href = location.href || '';
+			if (href.includes('/sorry/') || document.querySelector('#captcha-form, iframe[src*="recaptcha"], iframe[title*="reCAPTCHA"]')) {
+				return { blocked: true, reason: 'Google Search triggered a CAPTCHA or anti-bot check. Please resolve it manually in Chrome.' };
+			}
+			const ta = document.querySelector('[role="main"] textarea, main textarea, textarea.ITIRGe, textarea');
+			return { blocked: false, ready: Boolean(ta) };
+		})()`, &state)
+		if err == nil {
+			if state.Blocked {
+				return errors.New(state.Reason)
+			}
+			if state.Ready {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(350 * time.Millisecond):
+		}
+	}
+	return errors.New("timed out waiting for Google Search AI Mode input in Chrome")
+}
+
+func (c *Client) submitPrompt(ctx context.Context, cdp *cdpSession, sid, prompt string) error {
+	encodedPrompt, err := json.Marshal(prompt)
+	if err != nil {
+		return err
+	}
+	expr := fmt.Sprintf(`(() => {
+		const prompt = %s;
+		const ta = document.querySelector('[role="main"] textarea, main textarea, textarea.ITIRGe, textarea');
+		if (!ta) return { ok: false, error: 'AI Mode input not found' };
+		ta.focus();
+		const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+		setter.call(ta, prompt);
+		ta.dispatchEvent(new Event('input', { bubbles: true }));
+		ta.dispatchEvent(new Event('change', { bubbles: true }));
+		const container = ta.closest('form, .usImhc, .Uu3Gac, div');
+		const buttons = container ? Array.from(container.querySelectorAll('button')) : [];
+		const submitBtn = buttons.find(b => {
+			const st = getComputedStyle(b);
+			return !b.disabled && st.display !== 'none' && st.visibility !== 'hidden' && b.offsetParent !== null && (b.classList.contains('OEueve') || b.type === 'submit' || /send|gửi/i.test(b.getAttribute('aria-label') || b.innerText || ''));
+		});
+		if (submitBtn) {
+			submitBtn.click();
+			return { ok: true, method: 'click' };
+		}
+		ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+		return { ok: true, method: 'enter' };
+	})()`, string(encodedPrompt))
+
+	var res struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := c.evalJSON(ctx, cdp, sid, expr, &res); err != nil {
+		return err
+	}
+	if !res.OK {
+		return errors.New(res.Error)
+	}
+	return nil
+}
+
+func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid string) (string, error) {
+	deadline := time.Now().Add(30 * time.Second)
+	var lastText string
+	var lastEvalErr string
+	var lastDiag string
+	stableCount := 0
+
+	for time.Now().Before(deadline) {
+		var poll struct {
+			Blocked    bool   `json:"blocked"`
+			Reason     string `json:"reason"`
+			Text       string `json:"text"`
+			Complete   bool   `json:"complete"`
+			URL        string `json:"url"`
+			Title      string `json:"title"`
+			ReadyState string `json:"readyState"`
+			MainLen    int    `json:"mainLen"`
+		}
+		err := c.evalJSON(ctx, cdp, sid, `(() => {
+			const href = location.href || '';
+			if (href.includes('/sorry/') || document.querySelector('#captcha-form, iframe[src*="recaptcha"], iframe[title*="reCAPTCHA"]')) {
+				return { blocked: true, reason: 'Google Search triggered a CAPTCHA or anti-bot check. Please resolve it manually in Chrome.', url: href };
+			}
+			const main = document.querySelector('[role="main"], main, #main, #rcnt') || document.body;
+			const mainLen = main ? (main.innerText || '').trim().length : 0;
+			const diag = { url: href, title: document.title || '', readyState: document.readyState || '', mainLen };
+			if (!main) return { ...diag, text: '', complete: false };
+
+			let text = '';
+			let complete = false;
+
+			// 1. Primary container (.Zkbeff inside main, excluding sidebar nav)
+			const containers = Array.from(main.querySelectorAll('.Zkbeff')).filter(el => !el.closest('nav, [role="navigation"]'));
+			if (containers.length > 0) {
+				const last = containers[containers.length - 1];
+				complete = Boolean(last.querySelector('.zkL70c, button.bKxaof'));
+				const blocks = Array.from(last.querySelectorAll('.n6owBd.awi2gc'));
+				if (blocks.length > 0) {
+					text = blocks.map(b => (b.innerText || '').trim()).filter(Boolean).join('\n\n');
+				} else {
+					const clone = last.cloneNode(true);
+					clone.querySelectorAll('h3.iMqumd, .zkL70c, button, svg').forEach(n => n.remove());
+					text = (clone.innerText || '').trim();
+				}
+			}
+
+			// 2. Semantic fallback: h3 heading mentioning AI / Chế độ AI inside main
+			if (!text) {
+				const h3s = Array.from(main.querySelectorAll('h3')).filter(h => !h.closest('nav, [role="navigation"]') && /ai mode|chế độ ai/i.test(h.innerText || ''));
+				if (h3s.length > 0) {
+					const parent = h3s[h3s.length - 1].parentElement;
+					if (parent) {
+						complete = Boolean(parent.querySelector('button[aria-label*="Copy"], button[aria-label*="Sao chép"], .zkL70c, button.bKxaof'));
+						const clone = parent.cloneNode(true);
+						clone.querySelectorAll('h3, .zkL70c, button, svg').forEach(n => n.remove());
+						text = (clone.innerText || '').trim();
+					}
+				}
+			}
+
+			// 3. Broad fallback: visible text inside main excluding nav/forms/buttons
+			if (!text && mainLen > 0) {
+				const clone = main.cloneNode(true);
+				clone.querySelectorAll('nav, [role="navigation"], form, textarea, button, header, footer, svg, h3').forEach(n => n.remove());
+				text = (clone.innerText || '').trim();
+			}
+
+			return { ...diag, blocked: false, text: text.trim(), complete };
+		})()`, &poll)
+		if err != nil {
+			lastEvalErr = err.Error()
+		} else {
+			lastEvalErr = ""
+			lastDiag = fmt.Sprintf("url=%q ready=%s mainLen=%d title=%q", poll.URL, poll.ReadyState, poll.MainLen, poll.Title)
+			if poll.Blocked {
+				return "", errors.New(poll.Reason)
+			}
+			if poll.Text != "" {
+				if poll.Text == lastText {
+					stableCount++
+				} else {
+					lastText = poll.Text
+					stableCount = 0
+				}
+				if (poll.Complete && stableCount >= 1) || stableCount >= 4 {
+					return poll.Text, nil
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			if lastText != "" {
+				return lastText, nil
+			}
+			return "", fmt.Errorf("google search ai mode canceled (%s; evalErr=%s): %w", lastDiag, lastEvalErr, ctx.Err())
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+
+	if lastText != "" {
+		return lastText, nil
+	}
+	return "", fmt.Errorf("timed out waiting for Google Search AI Mode response (%s; evalErr=%s)", lastDiag, lastEvalErr)
+}

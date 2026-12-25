@@ -33,6 +33,7 @@
 | `agy-byom add-provider --preset <id> --api-key-env <VAR> --model <id> --sync --json` | Add a provider without putting secrets in shell history |
 | `agy-byom test-tools --provider <id> --model <id> --json` | Verify tool-calling compatibility |
 | `agy-byom chatgpt status --json` | ChatGPT Subscription pool health and quotas |
+| `agy-byom search-ai status --json` | Google Search AI Mode Browser Bridge configuration and Chrome CDP connectivity |
 | `agy-byom sync-antigravity` | Re-apply integration across App 2.0, IDE, and CLI |
 
 Supported `--preset` values: `anthropic`, `openai`, `openai-responses`, `openrouter`, `deepseek`, `groq`, `together`, `fireworks`, `gemini`, `qwen`, `zai`, `kimi`, `kiro`, `ollama`, `lmstudio`, `chatgpt`.

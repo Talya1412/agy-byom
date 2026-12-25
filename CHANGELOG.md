@@ -6,6 +6,11 @@ All notable changes to **agy-byom** are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- **Google Search AI Mode Browser Bridge.** Ported the MoonAGY-style browser bridge into agy-byom: a loopback-only Chrome DevTools client with persistent browser sessions, isolated Chrome profile launcher (visible login or headless), Google Search AI Mode as a picker model, and CAPTCHA/anti-bot fail-closed diagnostics.
+- **Browser Bridge controls in BYOM Studio and CLI.** The Connect tab can add/remove the model, configure the CDP URL, launch visible or headless Chrome, stop the browser, check connectivity, and run probes. The new `agy-byom search-ai <add|remove|launch|stop|status>` command covers scripting and `--json` automation.
+- **Read-only text-tool emulation.** OpenAI-compatible providers can opt into `emulatedTools`; Google Search AI Mode uses it for `read_file` and `list_directory` by rewriting tool instructions into bounded text prompts and validating scalar arguments before translating requests back into Antigravity tool calls.
+
 ## [1.5.0] - 2026-12-07
 
 ### Added

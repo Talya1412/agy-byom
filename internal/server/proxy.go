@@ -19,6 +19,7 @@ import (
 	"agy-byom/internal/config"
 	"agy-byom/internal/protocol"
 	"agy-byom/internal/router"
+	"agy-byom/internal/searchai"
 	"agy-byom/internal/telemetry"
 )
 
@@ -626,6 +627,29 @@ func (s *Server) executeOpenAITarget(
 	if actualEffort != nil {
 		*actualEffort = strings.ToLower(strings.TrimSpace(oReq.ReasoningEffort))
 	}
+	bridge := protocol.PrepareTextTools(oReq, gReq, target.Model.EmulatedTools)
+	if isSearchAIProvider(target.Provider) {
+		reqStart := time.Now()
+		oResp, err := s.searchAI.Complete(ctx, target.Provider.BaseURL, target.Model.ID, oReq.Messages)
+		ttft := time.Since(reqStart).Milliseconds()
+		if err != nil {
+			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
+		}
+		if err := bridge.Decode(oResp); err != nil {
+			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
+		}
+		gResp, usage := protocol.OpenAIUnaryToGemini(oResp, target.Ref, protocol.NewToolResponseContext(gReq))
+		if isStream {
+			return s.writeGeminiStreamResponse(w, reqStart, wantSSE, target, func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error) {
+				return usage, emit(gResp)
+			})
+		}
+		w.Header().Set("X-BYOM-Provider", target.Provider.ID)
+		w.Header().Set("X-BYOM-Model", target.Model.ID)
+		w.Header().Set("X-BYOM-Route", target.Reason)
+		writeJSON(w, http.StatusOK, gResp)
+		return http.StatusOK, ttft, usage, nil
+	}
 	payload, err := json.Marshal(oReq)
 	if err != nil {
 		return http.StatusInternalServerError, 0, protocol.UsageSnapshot{}, err
@@ -685,7 +709,7 @@ func (s *Server) executeOpenAITarget(
 		return resp.StatusCode, 0, protocol.UsageSnapshot{}, fmt.Errorf("upstream %s HTTP %d: %s", target.Provider.ID, resp.StatusCode, msg)
 	}
 
-	if !isStream {
+	if !oReq.Stream {
 		ttft := time.Since(reqStart).Milliseconds()
 		var oResp protocol.OpenAIResponse
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&oResp); err != nil {
@@ -694,7 +718,15 @@ func (s *Server) executeOpenAITarget(
 		if err := protocol.ValidateOpenAIUnary(&oResp); err != nil {
 			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
 		}
+		if err := bridge.Decode(&oResp); err != nil {
+			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
+		}
 		gResp, usage := protocol.OpenAIUnaryToGemini(&oResp, target.Ref, protocol.NewToolResponseContext(gReq))
+		if isStream {
+			return s.writeGeminiStreamResponse(w, reqStart, wantSSE, target, func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error) {
+				return usage, emit(gResp)
+			})
+		}
 		w.Header().Set("X-BYOM-Provider", target.Provider.ID)
 		w.Header().Set("X-BYOM-Model", target.Model.ID)
 		w.Header().Set("X-BYOM-Route", target.Reason)
@@ -705,6 +737,10 @@ func (s *Server) executeOpenAITarget(
 	return s.writeGeminiStreamResponse(w, reqStart, wantSSE, target, func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error) {
 		return protocol.StreamOpenAIToGemini(resp.Body, target.Ref, emit, protocol.NewToolResponseContext(gReq))
 	})
+}
+
+func isSearchAIProvider(p config.ProviderConfig) bool {
+	return p.ID == searchai.ProviderID
 }
 
 func buildOpenAIResponsesURL(baseURL string) string {

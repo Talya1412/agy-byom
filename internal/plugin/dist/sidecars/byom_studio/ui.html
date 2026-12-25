@@ -1539,6 +1539,35 @@
 
       <div class="card">
         <div class="ch">
+          <span class="ch-title">Google Search AI Mode <span class="badge b-gray" id="searchai-badge">not added</span></span>
+        </div>
+        <div class="mut" style="margin-bottom:8px;">Use Google Search AI Mode through an isolated Chrome profile and a loopback CDP Browser Bridge. Sign in to Google once in that profile; no Google OAuth tokens are read by agy-byom.</div>
+        <div class="grid-2" style="margin-bottom:8px;">
+          <div class="field">
+            <label for="searchai-cdp-url">Chrome Remote Debugging URL</label>
+            <input type="text" id="searchai-cdp-url" placeholder="http://127.0.0.1:9222" />
+          </div>
+          <div class="toggle-row" style="margin-top:20px;">
+            <div><div class="toggle-label">Read-only emulated tools</div><div class="mut">Allow text-mode read_file and list_directory requests.</div></div>
+            <label class="switch"><input type="checkbox" id="searchai-emulate-tools" checked aria-label="Emulate read-only tools" /><span class="switch-track" aria-hidden="true"></span></label>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-searchai-add">Add / Save</button>
+          <button type="button" class="btn btn-danger btn-sm hidden" id="btn-searchai-remove">Remove</button>
+          <button type="button" class="btn btn-sm" id="btn-searchai-launch">Launch Chrome (Login)</button>
+          <button type="button" class="btn btn-sm" id="btn-searchai-headless">Run Headless</button>
+          <button type="button" class="btn btn-sm" id="btn-searchai-stop">Stop Chrome</button>
+          <button type="button" class="btn btn-sm" id="btn-searchai-check">Check Chrome</button>
+          <button type="button" class="btn btn-sm hidden" id="btn-searchai-test">Test</button>
+          <button type="button" class="btn btn-sm hidden" id="btn-searchai-test-tools">Test tools</button>
+        </div>
+        <div class="mut" id="searchai-status">Add the model to the picker, launch Chrome, then sign in to Google once in the dedicated profile.</div>
+        <div class="mut" style="margin-top:6px;">Security & privacy: prompts (including emulated file reads) are sent to Google Search in this profile and may be saved in Google history. Keep Remote Debugging enabled only while testing; Browser Bridge does not bypass anti-bot or CAPTCHA checks.</div>
+      </div>
+
+      <div class="card">
+        <div class="ch">
           <span class="ch-title">ChatGPT Sign-in <span class="badge b-gray" id="chatgpt-pool-ready">0/0 ready</span></span>
         </div>
         <div class="mut" style="margin-bottom:8px;">Sign in with your ChatGPT plan (separate from OpenAI API keys). Enabled accounts rotate automatically on rate limits.</div>
@@ -1794,6 +1823,7 @@ const state = {
   kiroUsageError: '',
   kiroUsageFetchedAt: 0,
   kiroUsageQueued: false,
+  searchAIStatus: null,  // last Browser Bridge CDP check result
   discovered: {},        // provider ID -> { models: [], filter: '' }
   modelTest: {},         // provider ID::model ID -> { ok, ms, err }
   feedQF: '',
@@ -1988,6 +2018,189 @@ async function loadAll(preserveDraft = false) {
       renderHeaderAndAlerts();
       if (!preserveDraft) toast(err.message, 'err');
     }
+  }
+}
+
+/* ---------- Google Search AI Mode Browser Bridge ---------- */
+function searchAIProvider() {
+  return (state.config?.providers || []).find((p) => p.id === 'google-search-ai') || null;
+}
+
+function renderSearchAI() {
+  const badge = $('#searchai-badge');
+  if (!badge) return;
+  const prov = searchAIProvider();
+  const configured = !!prov;
+  badge.textContent = configured ? 'added' : 'not added';
+  badge.className = 'badge ' + (configured ? 'b-ok' : 'b-gray');
+  $('#btn-searchai-remove')?.classList.toggle('hidden', !configured);
+  $('#btn-searchai-test')?.classList.toggle('hidden', !configured);
+  $('#btn-searchai-test-tools')?.classList.toggle('hidden', !configured);
+
+  const input = $('#searchai-cdp-url');
+  if (input && document.activeElement !== input) {
+    input.value = prov?.baseUrl || input.value || '';
+  }
+  const emulate = $('#searchai-emulate-tools');
+  if (emulate && document.activeElement !== emulate) {
+    const tools = prov?.models?.[0]?.emulatedTools;
+    emulate.checked = configured ? Array.isArray(tools) && tools.length > 0 : emulate.checked;
+  }
+
+  const status = $('#searchai-status');
+  if (!status) return;
+  const st = state.searchAIStatus;
+  if (st) {
+    if (st.connected) {
+      status.textContent = 'Chrome CDP connected at ' + (st.cdpUrl || 'the configured loopback URL') + '. Google Search AI Mode is ready.';
+    } else {
+      status.textContent = 'Chrome CDP is not connected' + (st.error ? ': ' + st.error : '. Launch Chrome or check the remote debugging port.');
+    }
+  } else if (configured) {
+    status.textContent = 'Added to the model picker. Launch Chrome (Login) once to sign in, then use Run Headless for background execution.';
+  } else {
+    status.textContent = 'Add the model to the picker, launch Chrome, then sign in to Google once in the dedicated profile.';
+  }
+}
+
+async function refreshSearchAIStatus(showToast = false) {
+  try {
+    state.searchAIStatus = await api('/api/search-ai/check', 'POST', {
+      cdpUrl: ($('#searchai-cdp-url')?.value || '').trim(),
+    });
+    renderSearchAI();
+    if (showToast) {
+      if (state.searchAIStatus.connected) toast('Chrome CDP connected.');
+      else toast('Chrome CDP not connected' + (state.searchAIStatus.error ? ': ' + state.searchAIStatus.error : ''), 'err');
+    }
+    return state.searchAIStatus;
+  } catch (err) {
+    state.searchAIStatus = { connected: false, error: err.message };
+    renderSearchAI();
+    if (showToast) toast('Chrome check failed: ' + err.message, 'err');
+    throw err;
+  }
+}
+
+async function configureSearchAI(btn) {
+  btn.disabled = true;
+  const old = btn.textContent;
+  btn.textContent = 'Saving…';
+  try {
+    const cdpUrl = ($('#searchai-cdp-url')?.value || '').trim() || 'http://127.0.0.1:9222';
+    const res = await api('/api/search-ai/configure', 'POST', {
+      cdpUrl,
+      emulateTools: !!$('#searchai-emulate-tools')?.checked,
+      sync: true,
+    });
+    if (!res.ok) throw new Error(res.error || 'Save failed');
+    if (res.syncError) toast('Saved, but Antigravity sync failed: ' + res.syncError, 'err');
+    else {
+      if (extractSettingsChanged(res)) showRestartHint('Google Search AI Mode was added. Restart Antigravity if it does not appear in the model picker.');
+      toast('Google Search AI Mode added to the model picker.');
+    }
+    await loadAll(false);
+    await refreshSearchAIStatus();
+  } catch (err) {
+    toast('Save failed: ' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+async function removeSearchAI(btn) {
+  btn.disabled = true;
+  try {
+    const res = await api('/api/search-ai/remove', 'POST', { sync: true });
+    if (!res.ok) throw new Error(res.error || 'Remove failed');
+    if (res.syncError) toast('Removed locally, but Antigravity sync failed: ' + res.syncError, 'err');
+    else {
+      if (extractSettingsChanged(res)) showRestartHint('Google Search AI Mode was removed. Restart Antigravity if it still appears in the model picker.');
+      toast(res.removed ? 'Google Search AI Mode removed.' : 'Google Search AI Mode was not configured.');
+    }
+    state.searchAIStatus = null;
+    await loadAll(false);
+    renderSearchAI();
+  } catch (err) {
+    toast('Remove failed: ' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function launchSearchAIChrome(btn, headless) {
+  btn.disabled = true;
+  const old = btn.textContent;
+  btn.textContent = headless ? 'Starting…' : 'Opening…';
+  try {
+    const cdpUrl = ($('#searchai-cdp-url')?.value || '').trim();
+    const res = await api('/api/search-ai/launch-chrome', 'POST', { cdpUrl, headless });
+    if (!res.ok) throw new Error(res.error || 'Chrome launch failed');
+    toast(headless ? 'Headless Chrome is running.' : 'Chrome opened — sign in to Google once in the dedicated profile.');
+    await refreshSearchAIStatus();
+  } catch (err) {
+    toast('Chrome launch failed: ' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+async function stopSearchAIChrome(btn) {
+  btn.disabled = true;
+  const old = btn.textContent;
+  btn.textContent = 'Stopping…';
+  try {
+    const cdpUrl = ($('#searchai-cdp-url')?.value || '').trim();
+    const res = await api('/api/search-ai/stop-chrome', 'POST', { cdpUrl });
+    if (!res.ok) throw new Error(res.error || 'Chrome stop failed');
+    toast('Chrome is closing.');
+    state.searchAIStatus = { connected: false, cdpUrl: res.cdpUrl || cdpUrl };
+    renderSearchAI();
+  } catch (err) {
+    toast('Chrome stop failed: ' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+async function testSearchAI(btn) {
+  btn.disabled = true;
+  const old = btn.textContent;
+  btn.textContent = 'Testing…';
+  try {
+    const res = await api('/api/test', 'POST', {
+      providerId: 'google-search-ai',
+      modelId: 'google-search-ai-mode',
+    });
+    if (!res.ok) throw new Error(res.error || 'Test failed');
+    toast('Google Search AI Mode OK (' + (res.latencyMs || 0) + 'ms)');
+  } catch (err) {
+    toast('Google Search AI Mode test failed: ' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+async function testSearchAITools(btn) {
+  btn.disabled = true;
+  const old = btn.textContent;
+  btn.textContent = 'Testing…';
+  try {
+    const res = await api('/api/test-tools', 'POST', {
+      providerId: 'google-search-ai',
+      modelId: 'google-search-ai-mode',
+    });
+    if (!res.ok || !res.toolCalled) throw new Error(res.error || 'No emulated read_file call returned');
+    toast('Tool emulation OK (' + (res.toolName || 'read_file') + ', ' + (res.latencyMs || 0) + 'ms)');
+  } catch (err) {
+    toast('Tool emulation test failed: ' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
   }
 }
 
@@ -2279,6 +2492,7 @@ function renderAll(isBackgroundPoll = false) {
   renderSubagentStats();
   renderIntegration();
   renderChatGPTAccounts();
+  renderSearchAI();
 
   if (!state.dirty && state.config) {
     const provHost = $('#providers-list');
@@ -4610,6 +4824,15 @@ function init() {
 
   $('#btn-add-provider').onclick = () => addProviderPreset($('#preset-select').value);
   $('#btn-detect-local').onclick = (e) => detectLocalRuntimes(e.currentTarget);
+  $('#btn-searchai-add').onclick = (e) => configureSearchAI(e.currentTarget);
+  $('#btn-searchai-remove').onclick = (e) => removeSearchAI(e.currentTarget);
+  $('#btn-searchai-launch').onclick = (e) => launchSearchAIChrome(e.currentTarget, false);
+  $('#btn-searchai-headless').onclick = (e) => launchSearchAIChrome(e.currentTarget, true);
+  $('#btn-searchai-stop').onclick = (e) => stopSearchAIChrome(e.currentTarget);
+  $('#btn-searchai-check').onclick = () => refreshSearchAIStatus(true).catch(() => {});
+  $('#btn-searchai-test').onclick = (e) => testSearchAI(e.currentTarget);
+  $('#btn-searchai-test-tools').onclick = (e) => testSearchAITools(e.currentTarget);
+  refreshSearchAIStatus().catch(() => {});
 
   $('#btn-chatgpt-signin').onclick = async (e) => {
     const btn = e.currentTarget;
@@ -4893,7 +5116,7 @@ function init() {
     $(s).addEventListener('input', () => markDirty(true));
   });
 
-  loadAll(false);
+  loadAll(false).finally(() => refreshSearchAIStatus().catch(() => {}));
   setInterval(() => loadAll(true), 3500);
 }
 init();

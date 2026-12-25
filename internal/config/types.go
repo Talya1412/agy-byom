@@ -90,9 +90,10 @@ type ThinkingConfig struct {
 }
 
 type ModelConfig struct {
-	ID            string         `json:"id"`    // Upstream model ID, e.g., "MiniMax-M3.1-Flash"
-	Alias         string         `json:"alias"` // Short alias exposed to Antigravity, e.g., "minimax-m3.1-flash"
-	Name          string         `json:"name"`  // Human-readable name
+	EmulatedTools []string       `json:"emulatedTools,omitempty"` // Opt-in allowlist for text-only Chat Completions.
+	ID            string         `json:"id"`                      // Upstream model ID, e.g., "MiniMax-M3.1-Flash"
+	Alias         string         `json:"alias"`                   // Short alias exposed to Antigravity, e.g., "minimax-m3.1-flash"
+	Name          string         `json:"name"`                    // Human-readable name
 	Enabled       bool           `json:"enabled"`
 	Inputs        []string       `json:"inputs"` // ["text"], ["text","image","video"]
 	Reasoning     bool           `json:"reasoning"`

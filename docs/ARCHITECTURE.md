@@ -22,6 +22,10 @@
      - Places sliding `ephemeral` cache breakpoints within Anthropic's 4-breakpoint limit.
    - **OpenAI Chat Completions** (`openai.go`):
      - Translates unary and streaming `/v1/chat/completions`, `reasoning_effort`, enforces tool-call/result pairing (`sanitizeOpenAIMessages`), preserves explicit notices for non-image media/files, reads both `prompt_tokens_details.cached_tokens` and DeepSeek `prompt_cache_hit_tokens`, and emits streamed tool calls sorted by index.
+     - Optional `emulatedTools` (`text_tools.go`) rewrite an allowlisted subset of function calling into bounded text instructions for text-only providers, validate flat scalar arguments, and translate only well-formed marker responses back into tool calls.
+   - **Google Search AI Mode Browser Bridge** (`internal/searchai/`):
+     - The special `google-search-ai` provider keeps the OpenAI-compatible routing shape but executes through a persistent browser-level Chrome DevTools Protocol WebSocket. Each completion opens a background Google Search AI Mode tab, bounded to 12 KB prompts, waits for response stability, closes the tab, and fails closed on CAPTCHA/anti-bot pages.
+     - Chrome launching uses an isolated agy-byom profile plus `--remote-debugging-address=127.0.0.1`; CDP URLs and WebSocket hosts are loopback-only. Google sign-in cookies stay inside that browser profile and are never read by the gateway. Prompts and emulated read-only tool results are still sent to Google Search as the model input, so this provider is not suitable for private code or secrets.
    - **OpenAI Responses API & ChatGPT Subscription OAuth** (`responses.go`, `replay_cache.go`, `internal/auth/siwc.go`):
      - Translates unary and streaming `/v1/responses` with `instructions`, `input` items, `reasoning.effort`, `prompt_cache_key`, and encrypted reasoning replay stored server-side in `ReplayCache` (emitting only `PlaceholderThoughtSignature` on the Gemini wire — see Section 4 below).
      - For `chatgpt-oauth` (`auth.openai.com` PKCE + OIDC/JWKS verification), routes system prompts into a leading `developer` message, omits unsupported `max_output_tokens`, and refreshes tokens automatically with `0600` persistence.
@@ -91,6 +95,7 @@ On macOS the system bundle is `/etc/ssl/cert.pem` — a static PEM snapshot, **n
 | Network Bind | Loopback-only (`127.0.0.1`, `localhost`, `::1`); `0.0.0.0` rejected on both `Save()` and `Load()` | `internal/config/validate.go`, `store.go` |
 | Admin API (`/api/v1/*`) | Loopback `Host` validation (DNS rebinding defense), `Sec-Fetch-Site: cross-site` block, `Origin` allowlist, JSON `Content-Type` check on mutations, `POST` required on state-changing routes | `internal/server/api.go`, `server.go` |
 | Outbound SSRF | Remote URLs require `https://`; cloud metadata / link-local hosts blocked; `CheckRedirect` re-validates every hop, blocks pivots to loopback/private IPs, and strips credentials cross-host | `internal/config/validate.go`, `server.go` |
+| Browser Bridge CDP | Chrome CDP HTTP/WebSocket endpoints must be loopback with explicit ports; dedicated profiles live under the agy-byom config dir; no Google OAuth tokens or cookies are read by gateway code | `internal/searchai/` |
 | Secret Hygiene | `SecretString` masks API keys; `ProviderConfig.MarshalJSON` masks all `CustomHeaders`; `0600` vault in `0700` dir with atomic writes and symlink rejection | `internal/config/secret.go`, `types.go`, `store.go` |
 | Telemetry Privacy | Prompts are never persisted; `sanitizeTelemetryError` redacts/strips upstream HTTP 4xx/5xx body echoes before saving `metrics.json` | `internal/server/proxy.go`, `internal/telemetry/store.go` |
 

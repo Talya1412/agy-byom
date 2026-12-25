@@ -58,7 +58,7 @@ app.api('/api/test', (data) => proxyGateway('/api/v1/providers/test', {
 app.api('/api/test-tools', (data) => proxyGateway('/api/v1/providers/test-tools', {
   method: 'POST',
   body: JSON.stringify(data || {}),
-}, 30000), 'POST');
+}, 50000), 'POST');
 app.api('/api/models', (data) => proxyGateway('/api/v1/providers/models', {
   method: 'POST',
   body: JSON.stringify(data || {}),
@@ -133,5 +133,26 @@ app.api('/api/antigravity/sync', (data) => proxyGateway('/api/v1/antigravity/syn
 app.api('/api/metrics/reset', () => proxyGateway('/api/v1/metrics/reset', { method: 'POST', body: '{}' }), 'POST');
 app.api('/api/breaker/reset', () => proxyGateway('/api/v1/breaker/reset', { method: 'POST', body: '{}' }), 'POST');
 app.api('/api/update/check', () => proxyGateway('/api/v1/update/check', { method: 'POST', body: '{}' }, 10000), 'POST');
+app.api('/api/search-ai/configure', (data) => proxyGateway('/api/v1/search-ai/configure', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}, 30000), 'POST');
+app.api('/api/search-ai/remove', (data) => proxyGateway('/api/v1/search-ai/remove', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}, 30000), 'POST');
+app.api('/api/search-ai/status', () => proxyGateway('/api/v1/search-ai/status', {}, 8000), 'GET');
+app.api('/api/search-ai/check', (data) => proxyGateway('/api/v1/search-ai/check', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}, 8000), 'POST');
+app.api('/api/search-ai/launch-chrome', (data) => proxyGateway('/api/v1/search-ai/launch-chrome', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}, 15000), 'POST');
+app.api('/api/search-ai/stop-chrome', (data) => proxyGateway('/api/v1/search-ai/stop-chrome', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}, 10000), 'POST');
 
 app.run();
