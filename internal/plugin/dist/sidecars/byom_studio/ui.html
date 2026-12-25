@@ -2026,6 +2026,46 @@ function searchAIProvider() {
   return (state.config?.providers || []).find((p) => p.id === 'google-search-ai') || null;
 }
 
+function mergeSearchAIProviderDraft(prov) {
+  if (!state.config || !prov) return;
+  const providers = state.config.providers || (state.config.providers = []);
+  const pi = providers.findIndex((p) => p.id === 'google-search-ai');
+  if (pi < 0) {
+    providers.push(prov);
+    return;
+  }
+
+  // Configure writes immediately on the gateway while the rest of Studio may still
+  // be an unsaved draft. Merge only the bridge-owned fields so a later Save & Apply
+  // cannot resurrect stale bridge state or discard unrelated draft edits.
+  const existing = providers[pi];
+  existing.api = prov.api;
+  existing.auth = prov.auth;
+  existing.baseUrl = prov.baseUrl;
+  existing.source = prov.source;
+  existing.name = existing.name || prov.name;
+  if (typeof existing.enabled !== 'boolean') existing.enabled = prov.enabled;
+  existing.models = Array.isArray(existing.models) ? existing.models : [];
+  if (!existing.models.length) {
+    existing.models = prov.models || [];
+    return;
+  }
+  let mi = existing.models.findIndex((m) => m.id === 'google-search-ai-mode');
+  if (mi < 0) mi = 0;
+  const remoteModels = Array.isArray(prov.models) ? prov.models : [];
+  let ri = remoteModels.findIndex((m) => m.id === 'google-search-ai-mode');
+  if (ri < 0) ri = 0;
+  if (remoteModels[ri]) {
+    existing.models[mi].emulatedTools = remoteModels[ri].emulatedTools;
+    existing.models[mi].supportsTools = remoteModels[ri].supportsTools;
+  }
+}
+
+function removeSearchAIProviderDraft() {
+  if (!state.config) return;
+  state.config.providers = (state.config.providers || []).filter((p) => p.id !== 'google-search-ai');
+}
+
 function renderSearchAI() {
   const badge = $('#searchai-badge');
   if (!badge) return;
@@ -2099,6 +2139,7 @@ async function configureSearchAI(btn) {
       if (extractSettingsChanged(res)) showRestartHint('Google Search AI Mode was added. Restart Antigravity if it does not appear in the model picker.');
       toast('Google Search AI Mode added to the model picker.');
     }
+    mergeSearchAIProviderDraft(res.provider);
     await loadAll(false);
     await refreshSearchAIStatus();
   } catch (err) {
@@ -2119,6 +2160,7 @@ async function removeSearchAI(btn) {
       if (extractSettingsChanged(res)) showRestartHint('Google Search AI Mode was removed. Restart Antigravity if it still appears in the model picker.');
       toast(res.removed ? 'Google Search AI Mode removed.' : 'Google Search AI Mode was not configured.');
     }
+    removeSearchAIProviderDraft();
     state.searchAIStatus = null;
     await loadAll(false);
     renderSearchAI();
