@@ -2,14 +2,17 @@ package searchai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -82,9 +85,33 @@ func LaunchDedicatedChrome(ctx context.Context, cdpBaseURL string, headless bool
 	profileDir := DefaultProfileDir()
 	client := cdpHTTPClient(1500 * time.Millisecond)
 	if resp, err := client.Get(base + "/json/version"); err == nil {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		_ = resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
-			return LaunchResult{}, fmt.Errorf("Chrome is already listening on port %s; stop it before launching again or switching visible/headless mode", port)
+			var info struct {
+				Browser   string `json:"Browser"`
+				UserAgent string `json:"User-Agent"`
+			}
+			_ = json.Unmarshal(body, &info)
+			runningHeadless := strings.Contains(strings.ToLower(info.Browser), "headless") || strings.Contains(strings.ToLower(info.UserAgent), "headlesschrome")
+			if runningHeadless == headless {
+				return LaunchResult{
+					OK:             true,
+					Port:           port,
+					ProfileDir:     profileDir,
+					Headless:       headless,
+					AlreadyRunning: true,
+				}, nil
+			}
+			runningMode := "visible"
+			if runningHeadless {
+				runningMode = "headless"
+			}
+			wantMode := "visible"
+			if headless {
+				wantMode = "headless"
+			}
+			return LaunchResult{}, fmt.Errorf("Chrome is already running in %s mode on port %s; stop it before switching to %s mode", runningMode, port, wantMode)
 		}
 	}
 

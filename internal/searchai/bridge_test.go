@@ -362,16 +362,39 @@ func TestLaunchDedicatedChromeGuardsAndAlreadyRunning(t *testing.T) {
 	if _, err := LaunchDedicatedChrome(context.Background(), "http://example.com:9222", true); err == nil {
 		t.Fatal("expected error for non-loopback URL")
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/json/version" {
-			_, _ = w.Write([]byte(`{"Browser":"Chrome"}`))
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	defer srv.Close()
+	newVersionServer := func(browser string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/json/version" {
+				encoded, _ := json.Marshal(map[string]string{"Browser": browser})
+				_, _ = w.Write(encoded)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+	}
+	visibleSrv := newVersionServer("Chrome/143.0")
+	defer visibleSrv.Close()
+	headlessSrv := newVersionServer("HeadlessChrome/143.0")
+	defer headlessSrv.Close()
 
-	if _, err := LaunchDedicatedChrome(context.Background(), srv.URL, true); err == nil {
-		t.Fatal("expected already-running launch error")
+	res, err := LaunchDedicatedChrome(context.Background(), visibleSrv.URL, false)
+	if err != nil {
+		t.Fatalf("visible already-running launch: %v", err)
+	}
+	if !res.OK || !res.AlreadyRunning || res.Headless {
+		t.Fatalf("unexpected visible launch result: %+v", res)
+	}
+	res, err = LaunchDedicatedChrome(context.Background(), headlessSrv.URL, true)
+	if err != nil {
+		t.Fatalf("headless already-running launch: %v", err)
+	}
+	if !res.OK || !res.AlreadyRunning || !res.Headless {
+		t.Fatalf("unexpected headless launch result: %+v", res)
+	}
+	if _, err := LaunchDedicatedChrome(context.Background(), visibleSrv.URL, true); err == nil {
+		t.Fatal("expected visible-to-headless mode error")
+	}
+	if _, err := LaunchDedicatedChrome(context.Background(), headlessSrv.URL, false); err == nil {
+		t.Fatal("expected headless-to-visible mode error")
 	}
 }
