@@ -134,7 +134,7 @@ func TestTextToolsHumanReadableToolHistory(t *testing.T) {
 	PrepareTextTools(&req, &GeminiRequest{}, []string{"*"})
 	assistantHistory, _ := req.Messages[1].Content.(string)
 	toolHistory, _ := req.Messages[2].Content.(string)
-	if !strings.Contains(assistantHistory, "Historical assistant tool request") || !strings.Contains(toolHistory, "Historical tool result from run_command") || !strings.Contains(toolHistory, "Command output: TALYA") {
+	if !strings.Contains(assistantHistory, "Historical assistant tool request") || !strings.Contains(assistantHistory, "tool_call_id: call_1") || !strings.Contains(toolHistory, "Historical tool result from run_command") || !strings.Contains(toolHistory, "tool_call_id: call_1") || !strings.Contains(toolHistory, "Command output: TALYA") {
 		t.Fatalf("tool history not human-readable: %+v", req.Messages)
 	}
 	if strings.Contains(toolHistory, `"role":"tool"`) {
