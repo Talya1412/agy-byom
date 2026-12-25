@@ -2097,7 +2097,7 @@ function renderSearchAI() {
       status.textContent = 'Chrome CDP is not connected' + (st.error ? ': ' + st.error : '. Launch Chrome or check the remote debugging port.');
     }
   } else if (configured) {
-    status.textContent = 'Added to the model picker. Launch Chrome (Login) once to sign in, then use Run Headless for background execution.';
+    status.textContent = 'Added to the model picker. Launch Chrome (Login) once to sign in, stop that window, then use Run Headless for background execution.';
   } else {
     status.textContent = 'Add the model to the picker, launch Chrome, then sign in to Google once in the dedicated profile.';
   }

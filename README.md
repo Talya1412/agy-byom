@@ -134,7 +134,7 @@ Supported `--preset` values: `anthropic`, `openai`, `openai-responses`, `openrou
 ### Google Search AI Mode (Browser Bridge)
 
 1. In **BYOM Studio** → **Connect** → **Google Search AI Mode**, set the loopback CDP URL (default `http://127.0.0.1:9222`; use `9333` if another Chrome already uses `9222`) and click **Add / Save**.
-2. Click **Launch Chrome (Login)** and sign in to Google once in the isolated agy-byom Chrome profile. Afterwards, **Run Headless** starts the same profile for silent background use.
+2. Click **Launch Chrome (Login)** and sign in to Google once in the isolated agy-byom Chrome profile. Then click **Stop Chrome** once; afterwards, **Run Headless** starts the same signed-in profile for silent background use.
 3. **Check Chrome** verifies the CDP session and **Test** sends a small end-to-end prompt. Read-only emulated tools (`read_file`, `list_directory`) are enabled by default and can be turned off before saving.
 
 CLI equivalent:
@@ -142,9 +142,10 @@ CLI equivalent:
 ```bash
 agy-byom search-ai add --sync
 agy-byom search-ai launch          # visible dedicated profile for first Google sign-in
+agy-byom search-ai stop            # close the visible browser before switching modes
 agy-byom search-ai launch --headless
 agy-byom search-ai status --json
-agy-byom search-ai stop            # close visible or headless Chrome CDP
+agy-byom search-ai stop            # close headless Chrome CDP when done
 agy-byom search-ai remove --sync
 ```
 

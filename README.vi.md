@@ -134,7 +134,7 @@ Các giá trị `--preset` được hỗ trợ: `anthropic`, `openai`, `openai-r
 ### Google Search AI Mode (Browser Bridge)
 
 1. Vào **BYOM Studio** → **Connect** → **Google Search AI Mode**, đặt URL CDP loopback (mặc định `http://127.0.0.1:9222`; dùng `9333` nếu một Chrome khác đã chiếm `9222`) rồi bấm **Add / Save**.
-2. Bấm **Launch Chrome (Login)** và đăng nhập Google một lần trong Chrome profile tách biệt của agy-byom. Sau đó **Run Headless** sẽ khởi động cùng profile đó để chạy nền không cửa sổ.
+2. Bấm **Launch Chrome (Login)** và đăng nhập Google một lần trong Chrome profile tách biệt của agy-byom. Sau đó bấm **Stop Chrome** một lần; tiếp theo **Run Headless** sẽ khởi động cùng profile đã đăng nhập để chạy nền không cửa sổ.
 3. **Check Chrome** kiểm tra phiên CDP và **Test** gửi một prompt end-to-end nhỏ. Các tool giả lập chỉ-đọc (`read_file`, `list_directory`) bật mặc định và có thể tắt trước khi lưu.
 
 Tương đương bằng CLI:
@@ -142,9 +142,10 @@ Tương đương bằng CLI:
 ```bash
 agy-byom search-ai add --sync
 agy-byom search-ai launch          # profile chuyên dụng hiển thị để đăng nhập Google lần đầu
+agy-byom search-ai stop            # đóng trình duyệt hiển thị trước khi đổi chế độ
 agy-byom search-ai launch --headless
 agy-byom search-ai status --json
-agy-byom search-ai stop            # đóng Chrome CDP hiển thị hoặc headless
+agy-byom search-ai stop            # đóng Chrome CDP headless khi xong
 agy-byom search-ai remove --sync
 ```
 
