@@ -85,7 +85,7 @@ func TestTextToolsRepairsWindowsCommandJSON(t *testing.T) {
 	}}}}, Messages: []OpenAIMessage{{Role: "user", Content: "list downloads"}}}
 	b := PrepareTextTools(&req, &GeminiRequest{}, []string{"*"})
 	b.marker = "token"
-	m := &OpenAIRespMsg{Content: `{"call":"token","name":"run_command","arguments":{"CommandLine":"Get-ChildItem -Path "$env:USERPROFILE\.gemini\antigravity\brain" -Recurse; Get-ChildItem 'C:\Users\hoang\Downloads'","WaitMsBeforeAsync":5000,"toolSummary":"Tìm ảnh"}}`}
+	m := &OpenAIRespMsg{Content: `{"call":"token","name":"run_command","arguments":{"CommandLine":"Get-ChildItem -Path "$env:USERPROFILE\.gemini\antigravity\brain" -Recurse; Get-ChildItem 'C:\Users\new\hoang\Downloads'","WaitMsBeforeAsync":5000,"toolSummary":"Tìm ảnh"}}`}
 	if err := b.Decode(&OpenAIResponse{Choices: []OpenAIChoice{{FinishReason: "stop", Message: m}}}); err != nil {
 		t.Fatalf("Decode repaired Windows command: %v", err)
 	}
@@ -96,9 +96,29 @@ func TestTextToolsRepairsWindowsCommandJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(m.ToolCalls[0].Function.Arguments), &args); err != nil {
 		t.Fatalf("unmarshal repaired arguments: %v", err)
 	}
-	want := `Get-ChildItem -Path "$env:USERPROFILE\.gemini\antigravity\brain" -Recurse; Get-ChildItem 'C:\Users\hoang\Downloads'`
+	want := `Get-ChildItem -Path "$env:USERPROFILE\.gemini\antigravity\brain" -Recurse; Get-ChildItem 'C:\Users\new\hoang\Downloads'`
 	if args["CommandLine"] != want {
 		t.Fatalf("unexpected command:\nwant %q\ngot  %q", want, args["CommandLine"])
+	}
+}
+
+func TestTextToolsValidJSONEscapesStayUnchanged(t *testing.T) {
+	req := OpenAIRequest{Tools: []OpenAITool{{Function: OpenAIFunction{Name: "write_file", Parameters: map[string]any{
+		"required":   []string{"content"},
+		"properties": map[string]any{"content": map[string]any{"type": "string"}},
+	}}}}, Messages: []OpenAIMessage{{Role: "user", Content: "write it"}}}
+	b := PrepareTextTools(&req, &GeminiRequest{}, []string{"*"})
+	b.marker = "token"
+	m := &OpenAIRespMsg{Content: `{"call":"token","name":"write_file","arguments":{"content":"line1\nline2"}}`}
+	if err := b.Decode(&OpenAIResponse{Choices: []OpenAIChoice{{FinishReason: "stop", Message: m}}}); err != nil {
+		t.Fatalf("Decode valid escaped content: %v", err)
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(m.ToolCalls[0].Function.Arguments), &args); err != nil {
+		t.Fatalf("unmarshal valid arguments: %v", err)
+	}
+	if args["content"] != "line1\nline2" {
+		t.Fatalf("valid JSON escape was corrupted: %q", args["content"])
 	}
 }
 

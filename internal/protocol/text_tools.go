@@ -275,7 +275,12 @@ func (b *TextTools) Decode(resp *OpenAIResponse) error {
 		return nil
 	}
 	intendedForBridge := strings.Contains(candidate, `"`+b.marker+`"`)
-	if err := json.Unmarshal([]byte(repairJSONStrings(candidate)), &obj); err != nil || json.Unmarshal(obj["call"], &marker) != nil || marker != b.marker {
+	parseErr := json.Unmarshal([]byte(candidate), &obj)
+	if parseErr != nil {
+		obj = nil
+		parseErr = json.Unmarshal([]byte(repairJSONStrings(candidate)), &obj)
+	}
+	if parseErr != nil || json.Unmarshal(obj["call"], &marker) != nil || marker != b.marker {
 		if b.required || intendedForBridge {
 			return fmt.Errorf("invalid text tool request JSON")
 		}
@@ -352,11 +357,12 @@ func extractToolJSONObject(text string) string {
 
 // repairJSONStrings conservatively repairs common LLM-produced JSON string
 // mistakes without accepting surrounding prose: invalid backslash escapes are
-// made literal, \b and \f are also treated as literal because they are far more
-// common in Windows paths than as intentional control characters, and a quote
-// is treated as part of a string unless it sits where a structural closing
-// quote can validly occur.
+// made literal, and a quote is treated as part of a string unless it sits where
+// a structural closing quote can validly occur. In strings containing a
+// Windows drive path, letter escapes are also kept literal because raw paths
+// such as C:\new are far more likely than intentional control characters.
 func repairJSONStrings(text string) string {
+	windowsPath := hasWindowsDrivePath(text)
 	var out strings.Builder
 	out.Grow(len(text) + 16)
 	inString := false
@@ -377,7 +383,11 @@ func repairJSONStrings(text string) string {
 		}
 		switch ch {
 		case '\\':
-			if i+1 < len(text) && !strings.ContainsRune(`"\\/nrtu`, rune(text[i+1])) {
+			validEscape := i+1 < len(text) && strings.ContainsRune(`"\\/bfnrtu`, rune(text[i+1]))
+			if validEscape && windowsPath && strings.ContainsRune("bfnrtu", rune(text[i+1])) {
+				validEscape = false
+			}
+			if i+1 < len(text) && !validEscape {
 				out.WriteString(`\\`)
 				continue
 			}
@@ -395,6 +405,16 @@ func repairJSONStrings(text string) string {
 		}
 	}
 	return out.String()
+}
+
+func hasWindowsDrivePath(text string) bool {
+	for i := 0; i+2 < len(text); i++ {
+		ch := text[i]
+		if (ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z') && text[i+1] == ':' && text[i+2] == '\\' {
+			return true
+		}
+	}
+	return false
 }
 
 func structuralJSONQuote(text string, quote int) bool {
