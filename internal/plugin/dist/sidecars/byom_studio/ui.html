@@ -2027,7 +2027,8 @@ function searchAIProvider() {
 }
 
 function searchAIBuiltinModel(prov) {
-  return (prov?.models || []).find((m) => m.id === 'google-search-ai-mode') || null;
+  const models = prov?.models || [];
+  return models.find((m) => m.id === 'google-search-ai-mode') || models.find((m) => m.alias === 'google-search-ai') || null;
 }
 
 function mergeSearchAIProviderDraft(prov) {
@@ -2054,19 +2055,11 @@ function mergeSearchAIProviderDraft(prov) {
     existing.models = prov.models || [];
     return;
   }
-  const remoteModels = Array.isArray(prov.models) ? prov.models : [];
-  const remoteBuiltin = remoteModels.find((m) => m.id === 'google-search-ai-mode');
-  const mi = existing.models.findIndex((m) => m.id === 'google-search-ai-mode');
+  const remoteBuiltin = searchAIBuiltinModel(prov);
   if (!remoteBuiltin) return;
+  const mi = existing.models.findIndex((m) => m.id === remoteBuiltin.id || m.alias === 'google-search-ai');
   if (mi < 0) {
-    const aliasIdx = existing.models.findIndex((m) => m.alias === 'google-search-ai');
-    if (aliasIdx >= 0) {
-      existing.models[aliasIdx].id = remoteBuiltin.id;
-      existing.models[aliasIdx].emulatedTools = remoteBuiltin.emulatedTools;
-      existing.models[aliasIdx].supportsTools = remoteBuiltin.supportsTools;
-    } else {
-      existing.models.push(remoteBuiltin);
-    }
+    existing.models.push(remoteBuiltin);
     return;
   }
   existing.models[mi].emulatedTools = remoteBuiltin.emulatedTools;
@@ -2227,7 +2220,7 @@ async function testSearchAI(btn) {
   try {
     const res = await api('/api/test', 'POST', {
       providerId: 'google-search-ai',
-      modelId: 'google-search-ai-mode',
+      modelId: searchAIBuiltinModel(searchAIProvider())?.id || 'google-search-ai-mode',
     });
     if (!res.ok) throw new Error(res.error || 'Test failed');
     toast('Google Search AI Mode OK (' + (res.latencyMs || 0) + 'ms)');
@@ -2246,7 +2239,7 @@ async function testSearchAITools(btn) {
   try {
     const res = await api('/api/test-tools', 'POST', {
       providerId: 'google-search-ai',
-      modelId: 'google-search-ai-mode',
+      modelId: searchAIBuiltinModel(searchAIProvider())?.id || 'google-search-ai-mode',
     });
     if (!res.ok || !res.toolCalled) throw new Error(res.error || 'No emulated read_file call returned');
     toast('Tool emulation OK (' + (res.toolName || 'read_file') + ', ' + (res.latencyMs || 0) + 'ms)');

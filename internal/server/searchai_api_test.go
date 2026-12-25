@@ -214,7 +214,7 @@ func TestSearchAIConfigureRestoresBuiltinModel(t *testing.T) {
 	t.Fatal("search provider missing after reconfigure")
 }
 
-func TestSearchAIConfigureRepairsDefaultAliasCollision(t *testing.T) {
+func TestSearchAIConfigurePreservesDefaultAliasModelID(t *testing.T) {
 	srv, ts := newSearchAITestServer(t)
 
 	resp, err := ts.Client().Post(ts.URL+"/api/v1/search-ai/configure", "application/json", strings.NewReader(`{"cdpUrl":"http://127.0.0.1:9333"}`))
@@ -230,6 +230,7 @@ func TestSearchAIConfigureRepairsDefaultAliasCollision(t *testing.T) {
 	for i := range cfg.Providers {
 		if cfg.Providers[i].ID == searchai.ProviderID {
 			cfg.Providers[i].Models[0].ID = "edited-upstream-id"
+			cfg.Routing.DefaultModel = searchai.ProviderID + "/edited-upstream-id"
 			break
 		}
 	}
@@ -247,12 +248,16 @@ func TestSearchAIConfigureRepairsDefaultAliasCollision(t *testing.T) {
 		t.Fatalf("reconfigure status = %d: %s", resp.StatusCode, body)
 	}
 
-	for _, p := range srv.store.Get().Providers {
+	reloaded := srv.store.Get()
+	if reloaded.Routing.DefaultModel != searchai.ProviderID+"/edited-upstream-id" {
+		t.Fatalf("default route changed: %q", reloaded.Routing.DefaultModel)
+	}
+	for _, p := range reloaded.Providers {
 		if p.ID != searchai.ProviderID {
 			continue
 		}
-		if len(p.Models) != 1 || p.Models[0].ID != searchai.ModelID || p.Models[0].Alias != searchai.ModelAlias {
-			t.Fatalf("default-alias model not repaired in place: %+v", p.Models)
+		if len(p.Models) != 1 || p.Models[0].ID != "edited-upstream-id" || p.Models[0].Alias != searchai.ModelAlias {
+			t.Fatalf("default-alias model not updated in place: %+v", p.Models)
 		}
 		return
 	}
