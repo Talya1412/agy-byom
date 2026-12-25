@@ -54,11 +54,7 @@ func PrepareTextTools(out *OpenAIRequest, req *GeminiRequest, allow []string) *T
 	if b.required {
 		prompt += " A tool request is mandatory."
 	}
-	if len(out.Messages) > 0 && out.Messages[0].Role == "system" {
-		out.Messages[0].Content = fmt.Sprint(out.Messages[0].Content) + "\n\n" + prompt
-	} else {
-		out.Messages = append([]OpenAIMessage{{Role: "system", Content: prompt}}, out.Messages...)
-	}
+	out.Messages = append([]OpenAIMessage{{Role: "system", Content: prompt}}, out.Messages...)
 	return b
 }
 

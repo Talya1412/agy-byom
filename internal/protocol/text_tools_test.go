@@ -2,6 +2,24 @@ package protocol
 
 import "testing"
 
+func TestTextToolsInstructionsStayFirst(t *testing.T) {
+	req := OpenAIRequest{
+		Tools: []OpenAITool{{Function: OpenAIFunction{Name: "read_file", Parameters: map[string]any{
+			"required":   []string{"path"},
+			"properties": map[string]any{"path": map[string]any{"type": "string"}},
+		}}}},
+		Messages: []OpenAIMessage{{Role: "system", Content: "original instructions"}, {Role: "user", Content: "read it"}},
+	}
+	PrepareTextTools(&req, &GeminiRequest{}, []string{"read_file"})
+	if len(req.Messages) != 3 || req.Messages[0].Role != "system" || req.Messages[1].Content != "original instructions" {
+		t.Fatalf("unexpected messages after text-tool preparation: %+v", req.Messages)
+	}
+	got, _ := req.Messages[0].Content.(string)
+	if len(got) == 0 || got == "original instructions" {
+		t.Fatalf("tool instructions were not prepended: %+v", req.Messages)
+	}
+}
+
 func TestTextToolsDecodeValidCall(t *testing.T) {
 	req := OpenAIRequest{Tools: []OpenAITool{{Function: OpenAIFunction{Name: "read_file", Parameters: map[string]any{
 		"required":   []string{"path"},

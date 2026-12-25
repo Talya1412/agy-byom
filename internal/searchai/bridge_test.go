@@ -212,6 +212,13 @@ func TestFormatPrompt(t *testing.T) {
 	if !strings.Contains(got, "Instructions:\nBe brief.") || !strings.Contains(got, "User: Reply OK") {
 		t.Fatalf("unexpected formatted prompt:\n%s", got)
 	}
+	sysIdx := strings.Index(got, "Instructions:\nBe brief.")
+	hiIdx := strings.Index(got, "User: Hi")
+	assistantIdx := strings.Index(got, "Assistant: Hello!")
+	latestIdx := strings.Index(got, "User: Reply OK")
+	if sysIdx < 0 || hiIdx < sysIdx || assistantIdx < hiIdx || latestIdx < assistantIdx {
+		t.Fatalf("prompt sections out of order: sys=%d hi=%d assistant=%d latest=%d\n%s", sysIdx, hiIdx, assistantIdx, latestIdx, got)
+	}
 
 	single := FormatPrompt([]protocol.OpenAIMessage{{Role: "user", Content: "Reply with exactly: OK"}})
 	if single != "Reply with exactly: OK" {
@@ -229,6 +236,15 @@ func TestFormatPrompt(t *testing.T) {
 	})
 	if len(longInstructions) > maxPromptChars || !strings.Contains(longInstructions, "User: latest request") || !utf8.ValidString(longInstructions) {
 		t.Fatalf("latest request not preserved: len=%d valid=%v", len(longInstructions), utf8.ValidString(longInstructions))
+	}
+
+	toolInstructions := `Answer normally or request one tool by returning ONLY this JSON object: {"call":"token","name":"TOOL_NAME","arguments":{}}`
+	longUserTurn := FormatPrompt([]protocol.OpenAIMessage{
+		{Role: "system", Content: toolInstructions},
+		{Role: "user", Content: strings.Repeat("u", maxPromptChars+100)},
+	})
+	if len(longUserTurn) > maxPromptChars || !strings.Contains(longUserTurn, toolInstructions) || !strings.Contains(longUserTurn, "User: uuu") {
+		t.Fatalf("tool instructions or latest turn not preserved: len=%d", len(longUserTurn))
 	}
 }
 

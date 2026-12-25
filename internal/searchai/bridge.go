@@ -114,31 +114,74 @@ func FormatPrompt(messages []protocol.OpenAIMessage) string {
 		return strings.TrimSpace(truncatePromptBytes(sysText, maxPromptChars))
 	}
 
-	// The latest turn is the actual user request, so reserve space for it before
-	// instructions or earlier context. Long system instructions are truncated rather
-	// than allowed to consume the entire browser prompt budget.
+	// Keep system instructions before the transcript, while reserving space for
+	// the latest turn. Tool-use instructions are highest-priority system content;
+	// older conversation turns are the first thing omitted when space is tight.
 	latest := turns[len(turns)-1]
-	if len(latest) >= maxPromptChars {
-		return strings.TrimSpace(truncatePromptBytes(latest, maxPromptChars))
-	}
-	combined := latest
+	latestPart := latest
+	sysPart := ""
 	if sysText != "" {
-		available := maxPromptChars - len(combined) - 2
-		if available > 0 {
-			sysText = truncatePromptBytes(sysText, available)
-			if strings.TrimSpace(sysText) != "" {
-				combined = sysText + "\n\n" + combined
+		sepLen := 2
+		if len(sysText)+len(latest)+sepLen <= maxPromptChars {
+			sysPart = sysText
+		} else {
+			latestReserve := len(latest)
+			if latestReserve > 1000 {
+				latestReserve = 1000
 			}
+			sysBudget := maxPromptChars - latestReserve - sepLen
+			if sysBudget < 0 {
+				sysBudget = 0
+			}
+			sysPart = truncatePromptBytes(sysText, sysBudget)
 		}
 	}
+
+	latestBudget := maxPromptChars
+	if sysPart != "" {
+		latestBudget -= len(sysPart) + 2
+	}
+	if latestBudget < 0 {
+		latestBudget = 0
+	}
+	latestPart = truncatePromptBytes(latest, latestBudget)
+
+	currentParts := make([]string, 0, 2)
+	if strings.TrimSpace(sysPart) != "" {
+		currentParts = append(currentParts, sysPart)
+	}
+	currentParts = append(currentParts, latestPart)
+	currentLen := joinedPromptLen(currentParts)
+
+	contextParts := make([]string, 0, len(turns)-1)
 	for i := len(turns) - 2; i >= 0; i-- {
 		turn := turns[i]
-		if len(turn)+2+len(combined) > maxPromptChars {
+		cost := len(turn) + 2
+		if currentLen+cost > maxPromptChars {
 			break
 		}
-		combined = turn + "\n\n" + combined
+		contextParts = append([]string{turn}, contextParts...)
+		currentLen += cost
 	}
-	return strings.TrimSpace(combined)
+
+	outParts := make([]string, 0, len(contextParts)+2)
+	if strings.TrimSpace(sysPart) != "" {
+		outParts = append(outParts, sysPart)
+	}
+	outParts = append(outParts, contextParts...)
+	outParts = append(outParts, latestPart)
+	return strings.TrimSpace(strings.Join(outParts, "\n\n"))
+}
+
+func joinedPromptLen(parts []string) int {
+	total := 0
+	for i, part := range parts {
+		if i > 0 {
+			total += 2
+		}
+		total += len(part)
+	}
+	return total
 }
 
 func truncatePromptBytes(s string, maxBytes int) string {
