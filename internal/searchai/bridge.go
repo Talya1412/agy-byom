@@ -392,6 +392,10 @@ func (c *Client) waitForInput(ctx context.Context, cdp *cdpSession, sid string) 
 			if (href.includes('/sorry/') || document.querySelector('#captcha-form, iframe[src*="recaptcha"], iframe[title*="reCAPTCHA"]')) {
 				return { blocked: true, reason: 'Google Search triggered a CAPTCHA or anti-bot check. Please resolve it manually in Chrome.' };
 			}
+			const pageText = ((document.querySelector('[role="main"], main, #main, #rcnt') || document.body)?.innerText || '');
+			if ((/AI Mode/i.test(pageText) && /available on this device or account/i.test(pageText)) || (/Chế độ AI/i.test(pageText) && /hiện chưa dùng được trên thiết bị hoặc tài khoản/i.test(pageText))) {
+				return { blocked: true, reason: 'Google Search says AI Mode is unavailable on this device or account. If Chrome is headless, stop it and use visible Chrome instead.' };
+			}
 			const ta = document.querySelector('[role="main"] textarea, main textarea, textarea.ITIRGe, textarea');
 			return { blocked: false, ready: Boolean(ta) };
 		})()`, &state)
@@ -480,6 +484,10 @@ func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid strin
 			const mainLen = main ? (main.innerText || '').trim().length : 0;
 			const diag = { url: href, title: document.title || '', readyState: document.readyState || '', mainLen };
 			if (!main) return { ...diag, text: '', complete: false };
+			const pageText = (main.innerText || '').trim();
+			if ((/AI Mode/i.test(pageText) && /available on this device or account/i.test(pageText)) || (/Chế độ AI/i.test(pageText) && /hiện chưa dùng được trên thiết bị hoặc tài khoản/i.test(pageText))) {
+				return { ...diag, blocked: true, reason: 'Google Search says AI Mode is unavailable on this device or account. If Chrome is headless, stop it and use visible Chrome instead.' };
+			}
 
 			let text = '';
 			let complete = false;

@@ -113,7 +113,7 @@ Gateway cũng tự kiểm tra cập nhật: BYOM Studio hiển thị banner có 
    - **Kiro subscription:** bấm **+ Sign in to Kiro** (Google, GitHub, AWS Builder ID hoặc IAM Identity Center), dùng lại phiên đăng nhập `kiro-cli` / Kiro IDE sẵn có, hoặc dán API key `ksk_…`, rồi bấm **Fetch models**. Thẻ hiển thị gói của tài khoản và mức dùng credit trực tiếp (`163.47 / 1,000 credits · 16.3% used`) cùng thời điểm reset tiếp theo và nút **Refresh credits**; quota này cũng hiện trong `Usage`.
    - **Detect local:** quét localhost tìm các server Ollama, LM Studio, vLLM hoặc llama.cpp đang chạy.
    - **ChatGPT Sign-in:** **+ Add account** (hoặc **Import `~/.codex`**) → **Fetch & add models**; thêm nhiều tài khoản để xoay vòng tự động.
-   - **Google Search AI Mode:** bấm **Add / Save** để thêm model Browser Bridge, mở Chrome profile chuyên dụng, đăng nhập Google một lần rồi dùng chế độ headless cho chạy nền.
+   - **Google Search AI Mode:** bấm **Add / Save** để thêm model Browser Bridge, mở Chrome profile chuyên dụng và đăng nhập Google một lần. Chrome hiển thị là chế độ đáng tin cậy; chỉ thử headless nếu Google hỗ trợ AI Mode cho thiết bị/tài khoản đó.
 2. **Save & Apply** — chỉ khởi động lại Antigravity khi panel báo thiết lập trên đĩa đã thay đổi. Dùng **Models** để bật/tắt hằng ngày và **Usage** để xem số liệu cùng quota trực tiếp.
 
 Thích dùng tab trình duyệt? Cùng trang đó được phục vụ tại `http://127.0.0.1:24180/studio` (chỉ loopback).
@@ -134,7 +134,7 @@ Các giá trị `--preset` được hỗ trợ: `anthropic`, `openai`, `openai-r
 ### Google Search AI Mode (Browser Bridge)
 
 1. Vào **BYOM Studio** → **Connect** → **Google Search AI Mode**, đặt URL CDP loopback (mặc định `http://127.0.0.1:9222`; dùng `9333` nếu một Chrome khác đã chiếm `9222`) rồi bấm **Add / Save**.
-2. Bấm **Launch Chrome (Login)** và đăng nhập Google một lần trong Chrome profile tách biệt của agy-byom. Sau đó bấm **Stop Chrome** một lần; tiếp theo **Run Headless** sẽ khởi động cùng profile đã đăng nhập để chạy nền không cửa sổ.
+2. Bấm **Launch Chrome (Login)** và đăng nhập Google một lần trong Chrome profile tách biệt của agy-byom. Chrome hiển thị là chế độ đáng tin cậy. Bạn có thể bấm **Stop Chrome** rồi thử **Run Headless** với cùng profile đã đăng nhập, nhưng Google có thể báo AI Mode không khả dụng cho thiết bị/tài khoản headless; khi đó hãy dùng Chrome hiển thị.
 3. **Check Chrome** kiểm tra phiên CDP và **Test** gửi một prompt end-to-end nhỏ. Các tool giả lập chỉ-đọc (`read_file`, `list_directory`) bật mặc định và có thể tắt trước khi lưu.
 
 Tương đương bằng CLI:

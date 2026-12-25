@@ -26,7 +26,7 @@ When shell access is available, all common setup and diagnostics tasks run clean
   Supported presets: `anthropic`, `openai`, `openai-responses`, `openrouter`, `deepseek`, `groq`, `together`, `fireworks`, `gemini`, `qwen`, `zai`, `kimi`, `kiro`, `ollama`, `lmstudio`, `chatgpt`
 - **Verify tool-calling compatibility**: `agy-byom test-tools --provider <id> --model <modelId> --json`
 - **ChatGPT Subscription OAuth**: `agy-byom chatgpt status --json` / `agy-byom chatgpt models --add --sync --json`
-- **Google Search AI Mode Browser Bridge**: `agy-byom search-ai add --sync` then `agy-byom search-ai launch` (first Google sign-in), `agy-byom search-ai stop`, and `agy-byom search-ai launch --headless`; inspect with `agy-byom search-ai status --json` and close Chrome with `agy-byom search-ai stop`
+- **Google Search AI Mode Browser Bridge**: `agy-byom search-ai add --sync` then `agy-byom search-ai launch` for first Google sign-in. Visible Chrome is the reliable mode; `agy-byom search-ai launch --headless` only works when Google offers AI Mode to that device/account. Inspect with `agy-byom search-ai status --json` and close Chrome with `agy-byom search-ai stop`
 - **Sync Antigravity (App 2.0 / IDE / CLI)**: `agy-byom sync-antigravity`
 
 ## 3. UI Control Planes

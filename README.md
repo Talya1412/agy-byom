@@ -113,7 +113,7 @@ The gateway also checks for updates on its own: BYOM Studio shows a dismissible 
    - **Kiro subscription:** click **+ Sign in to Kiro** (Google, GitHub, AWS Builder ID, or IAM Identity Center), reuse an existing `kiro-cli` / Kiro IDE sign-in, or paste a `ksk_…` API key, then **Fetch models**. The card shows the account's plan and live credit use (`163.47 / 1,000 credits · 16.3% used`) with the next reset and **Refresh credits**; the same quota appears in `Usage`.
    - **Detect local:** scan localhost for running Ollama, LM Studio, vLLM, or llama.cpp servers.
    - **ChatGPT Sign-in:** **+ Add account** (or **Import `~/.codex`**) → **Fetch & add models**; add multiple accounts for automatic rotation.
-   - **Google Search AI Mode:** **Add / Save** the Browser Bridge model, launch the dedicated Chrome profile, sign in to Google once, then use headless mode for background answers.
+   - **Google Search AI Mode:** **Add / Save** the Browser Bridge model, launch the dedicated Chrome profile, and sign in to Google once. Visible Chrome is the reliable mode; try headless only if Google supports AI Mode for that device/account.
 2. **Save & Apply** — restart Antigravity only when the panel says on-disk settings changed. Use **Models** for daily toggles and **Usage** for stats and live quotas.
 
 Prefer a browser tab? The same page is served at `http://127.0.0.1:24180/studio` (loopback only).
@@ -134,7 +134,7 @@ Supported `--preset` values: `anthropic`, `openai`, `openai-responses`, `openrou
 ### Google Search AI Mode (Browser Bridge)
 
 1. In **BYOM Studio** → **Connect** → **Google Search AI Mode**, set the loopback CDP URL (default `http://127.0.0.1:9222`; use `9333` if another Chrome already uses `9222`) and click **Add / Save**.
-2. Click **Launch Chrome (Login)** and sign in to Google once in the isolated agy-byom Chrome profile. Then click **Stop Chrome** once; afterwards, **Run Headless** starts the same signed-in profile for silent background use.
+2. Click **Launch Chrome (Login)** and sign in to Google once in the isolated agy-byom Chrome profile. Visible Chrome is the reliable mode. You can click **Stop Chrome** and try **Run Headless** with the same signed-in profile, but Google may say AI Mode is unavailable for headless devices/accounts; in that case use visible Chrome instead.
 3. **Check Chrome** verifies the CDP session and **Test** sends a small end-to-end prompt. Read-only emulated tools (`read_file`, `list_directory`) are enabled by default and can be turned off before saving.
 
 CLI equivalent:

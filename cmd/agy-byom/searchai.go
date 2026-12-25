@@ -36,7 +36,7 @@ func cmdSearchAI(args []string) error {
 	cfgPath := fs.String("config", "", "Path to config.json vault")
 	cdpURLFlag := fs.String("cdp-url", "", "Loopback Chrome CDP URL (default http://127.0.0.1:9222)")
 	emulateTools := fs.Bool("emulate-tools", true, "Emulate read-only tools (read_file, list_directory)")
-	headless := fs.Bool("headless", false, "Launch dedicated Chrome in headless mode")
+	headless := fs.Bool("headless", false, "Launch dedicated Chrome in headless mode (only if Google supports AI Mode there)")
 	syncFlag := fs.Bool("sync", false, "Apply Antigravity sync after saving")
 	jsonOut := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(args[1:])
