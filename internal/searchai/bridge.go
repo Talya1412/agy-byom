@@ -458,13 +458,8 @@ func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid strin
 				}
 			}
 
-			// 3. Broad fallback: visible text inside main excluding nav/forms/buttons
-			if (!text && mainLen > 0) {
-				const clone = main.cloneNode(true);
-				clone.querySelectorAll('nav, [role="navigation"], form, textarea, button, header, footer, svg, h3').forEach(n => n.remove());
-				text = (clone.innerText || '').trim();
-			}
-
+			// No broad page-text fallback: ordinary Google result or error page copy must
+			// fail closed instead of being mistaken for an AI Mode answer.
 			return { ...diag, blocked: false, text: text.trim(), complete };
 		})()`, &poll)
 		if err != nil {
@@ -489,16 +484,10 @@ func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid strin
 		}
 		select {
 		case <-ctx.Done():
-			if lastText != "" {
-				return lastText, nil
-			}
 			return "", fmt.Errorf("google search ai mode canceled (%s; evalErr=%s): %w", lastDiag, lastEvalErr, ctx.Err())
 		case <-time.After(400 * time.Millisecond):
 		}
 	}
 
-	if lastText != "" {
-		return lastText, nil
-	}
 	return "", fmt.Errorf("timed out waiting for Google Search AI Mode response (%s; evalErr=%s)", lastDiag, lastEvalErr)
 }
