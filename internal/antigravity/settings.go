@@ -340,6 +340,9 @@ func applyCustomModelsWithChange(cfg config.Config, path string) (bool, error) {
 				}
 			}
 		} else if !errors.Is(rerr, os.ErrNotExist) {
+			if isTransientFileSharingError(rerr) && attempt < maxAttempts-1 {
+				continue
+			}
 			return changed, rerr
 		}
 
@@ -376,6 +379,9 @@ func applyCustomModelsWithChange(cfg config.Config, path string) (bool, error) {
 			return changed, nil
 		}
 		if err := writeBytesAtomic(path, b); err != nil {
+			if isTransientFileSharingError(err) && attempt < maxAttempts-1 {
+				continue
+			}
 			return changed, err
 		}
 		changed = true
@@ -384,7 +390,7 @@ func applyCustomModelsWithChange(cfg config.Config, path string) (bool, error) {
 		}
 		raw, rerr := os.ReadFile(path)
 		if rerr != nil {
-			if errors.Is(rerr, os.ErrNotExist) && attempt < maxAttempts-1 {
+			if (errors.Is(rerr, os.ErrNotExist) || isTransientFileSharingError(rerr)) && attempt < maxAttempts-1 {
 				continue
 			}
 			return changed, rerr

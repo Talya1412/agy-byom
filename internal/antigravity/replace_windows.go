@@ -3,6 +3,7 @@
 package antigravity
 
 import (
+	"errors"
 	"syscall"
 	"time"
 	"unsafe"
@@ -53,4 +54,10 @@ func replaceFile(src, dst string) error {
 		}
 	}
 	return lastErr
+}
+
+// isTransientFileSharingError reports whether a file operation hit a
+// transient Windows sharing/access conflict with a concurrent atomic writer.
+func isTransientFileSharingError(err error) bool {
+	return errors.Is(err, errAccessDenied) || errors.Is(err, errSharingViolation)
 }
