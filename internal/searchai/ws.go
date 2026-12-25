@@ -109,6 +109,10 @@ func (w *wsConn) WriteText(ctx context.Context, payload []byte) error {
 }
 
 func (w *wsConn) writeFrame(ctx context.Context, opcode byte, payload []byte) error {
+	stopCancelWatch := context.AfterFunc(ctx, func() {
+		_ = w.conn.SetWriteDeadline(time.Now())
+	})
+	defer stopCancelWatch()
 	if dl, ok := ctx.Deadline(); ok {
 		_ = w.conn.SetWriteDeadline(dl)
 		defer func() { _ = w.conn.SetWriteDeadline(time.Time{}) }()
@@ -149,6 +153,10 @@ func (w *wsConn) writeFrame(ctx context.Context, opcode byte, payload []byte) er
 }
 
 func (w *wsConn) ReadText(ctx context.Context) ([]byte, error) {
+	stopCancelWatch := context.AfterFunc(ctx, func() {
+		_ = w.conn.SetReadDeadline(time.Now())
+	})
+	defer stopCancelWatch()
 	if dl, ok := ctx.Deadline(); ok {
 		_ = w.conn.SetReadDeadline(dl)
 		defer func() { _ = w.conn.SetReadDeadline(time.Time{}) }()

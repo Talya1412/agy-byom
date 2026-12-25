@@ -151,6 +151,57 @@ func TestLoopbackWSClientEcho(t *testing.T) {
 	}
 }
 
+func TestLoopbackWSReadHonorsCancellation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := r.Header.Get("Sec-WebSocket-Key")
+		h := sha1.Sum([]byte(key + wsGUID))
+		accept := base64.StdEncoding.EncodeToString(h[:])
+		hj := w.(http.Hijacker)
+		conn, buf, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+accept+"\r\n\r\n")
+		_ = buf.Flush()
+		serverWS := &wsConn{conn: conn, br: buf.Reader}
+		for {
+			if _, _, _, err := serverWS.readFrame(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/devtools/browser/test"
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer dialCancel()
+	ws, err := dialLoopbackWS(dialCtx, wsURL)
+	if err != nil {
+		t.Fatalf("dialLoopbackWS: %v", err)
+	}
+	defer ws.Close()
+	if err := ws.WriteText(dialCtx, []byte(`{"id":1}`)); err != nil {
+		t.Fatalf("WriteText: %v", err)
+	}
+
+	readCtx, cancelRead := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := ws.ReadText(readCtx)
+		errCh <- err
+	}()
+	cancelRead()
+	select {
+	case err := <-errCh:
+		if err == nil {
+			t.Fatal("expected canceled read error")
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("ReadText ignored context cancellation")
+	}
+}
+
 func TestFormatPrompt(t *testing.T) {
 	got := FormatPrompt([]protocol.OpenAIMessage{
 		{Role: "system", Content: "Be brief."},

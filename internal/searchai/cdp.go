@@ -123,6 +123,9 @@ func (c *cdpSession) Close() error {
 }
 
 func (c *cdpSession) call(ctx context.Context, sessionID, method string, params any) (json.RawMessage, error) {
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
 	id := c.nextID.Add(1)
 	msg := map[string]any{
 		"id":     id,
@@ -138,12 +141,12 @@ func (c *cdpSession) call(ctx context.Context, sessionID, method string, params 
 	if err != nil {
 		return nil, err
 	}
-	if err := c.ws.WriteText(ctx, payload); err != nil {
+	if err := c.ws.WriteText(callCtx, payload); err != nil {
 		return nil, fmt.Errorf("cdp send %s: %w", method, err)
 	}
 
 	for {
-		raw, err := c.ws.ReadText(ctx)
+		raw, err := c.ws.ReadText(callCtx)
 		if err != nil {
 			return nil, fmt.Errorf("cdp recv %s: %w", method, err)
 		}
