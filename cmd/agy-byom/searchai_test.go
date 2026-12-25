@@ -94,6 +94,62 @@ func TestSearchAIAddDefaultEmulatesAntigravityTools(t *testing.T) {
 	t.Fatalf("expected %s provider", searchAIProviderID)
 }
 
+func TestSearchAIAddPreservesVariantCustomization(t *testing.T) {
+	home := t.TempDir()
+	isolateSyncCommandEnvironment(t, home)
+	cfgPath := filepath.Join(home, "config.json")
+
+	if err := cmdSearchAI([]string{"add", "--config", cfgPath, "--json"}); err != nil {
+		t.Fatalf("initial add: %v", err)
+	}
+	store, err := config.NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("open vault: %v", err)
+	}
+	cfg := store.Get()
+	for i := range cfg.Providers {
+		if cfg.Providers[i].ID != searchAIProviderID {
+			continue
+		}
+		cfg.Providers[i].Name = "Custom Search"
+		for j := range cfg.Providers[i].Models {
+			if cfg.Providers[i].Models[j].ID == "google-search-ai-mode-helium" {
+				cfg.Providers[i].Models[j].Enabled = false
+				cfg.Providers[i].Models[j].Alias = "custom-helium"
+			}
+		}
+	}
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("save customization: %v", err)
+	}
+
+	if err := cmdSearchAI([]string{"add", "--config", cfgPath, "--cdp-url", "http://127.0.0.1:9444", "--json"}); err != nil {
+		t.Fatalf("update add: %v", err)
+	}
+	store, err = config.NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("reopen vault: %v", err)
+	}
+	for _, p := range store.Get().Providers {
+		if p.ID != searchAIProviderID {
+			continue
+		}
+		if p.BaseURL != "http://127.0.0.1:9444" || p.Name != "Custom Search" {
+			t.Fatalf("provider customization not preserved: %+v", p)
+		}
+		for _, model := range p.Models {
+			if model.ID == "google-search-ai-mode-helium" {
+				if model.Enabled || model.Alias != "custom-helium" {
+					t.Fatalf("helium customization not preserved: %+v", model)
+				}
+				return
+			}
+		}
+		t.Fatalf("helium model missing: %+v", p.Models)
+	}
+	t.Fatalf("expected %s provider", searchAIProviderID)
+}
+
 func TestSearchAIAddRejectsInvalidCDPURL(t *testing.T) {
 	home := t.TempDir()
 	isolateSyncCommandEnvironment(t, home)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strings"
 	"time"
 
 	"agy-byom/internal/antigravity"
@@ -66,15 +67,23 @@ func cmdSearchAI(args []string) error {
 		}
 		prov := searchai.BuildProviderConfig(cdpURL, emulated)
 		cfg := store.Get()
-		dedupeProviderAliases(cfg, searchAIProviderID, searchAIProviderID, prov.Models)
 		replaced := false
 		for i := range cfg.Providers {
 			if cfg.Providers[i].ID == searchAIProviderID {
+				existing := cfg.Providers[i]
+				prov.Enabled = existing.Enabled
+				if strings.TrimSpace(existing.Name) != "" {
+					prov.Name = existing.Name
+				}
+				if len(existing.Models) > 0 {
+					prov.Models = searchai.MergeModelCatalog(existing.Models, emulated)
+				}
 				cfg.Providers[i] = prov
 				replaced = true
 				break
 			}
 		}
+		dedupeProviderAliases(cfg, searchAIProviderID, searchAIProviderID, prov.Models)
 		if !replaced {
 			cfg.Providers = append(cfg.Providers, prov)
 		}
