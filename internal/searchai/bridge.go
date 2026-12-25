@@ -669,7 +669,7 @@ func (c *Client) extractGeneratedMedia(ctx context.Context, cdp *cdpSession, sid
 			if (comma < 0) continue;
 			const mimeType = src.slice('data:'.length, comma).split(';')[0];
 			const data = src.slice(comma + 1);
-			if (!mimeType || !data || data.length > 8 * 1024 * 1024) continue;
+			if (!mimeType || !data) continue;
 			const key = data.length + ':' + data.slice(0, 128) + ':' + data.slice(-64);
 			if (seen.has(key)) continue;
 			seen.add(key);
