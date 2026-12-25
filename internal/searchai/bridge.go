@@ -591,7 +591,7 @@ func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid strin
 				for (const img of Array.from(last.querySelectorAll('img'))) {
 					const src = img.currentSrc || img.src || '';
 					if (!src.startsWith('data:image/')) continue;
-					if (!img.complete || img.naturalWidth === 0 || img.naturalHeight === 0) {
+					if (!img.complete) {
 						mediaCount++;
 						mediaBytes += src.length;
 						mediaReady = false;
