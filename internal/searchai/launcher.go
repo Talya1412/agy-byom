@@ -80,7 +80,7 @@ func LaunchDedicatedChrome(ctx context.Context, cdpBaseURL string, headless bool
 	port := u.Port()
 
 	profileDir := DefaultProfileDir()
-	client := &http.Client{Timeout: 1500 * time.Millisecond}
+	client := cdpHTTPClient(1500 * time.Millisecond)
 	if resp, err := client.Get(base + "/json/version"); err == nil {
 		_ = resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {

@@ -38,6 +38,23 @@ func TestResolveBrowserWSURL(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 
+	var redirectHits atomic.Int32
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectHits.Add(1)
+		_, _ = w.Write([]byte(`{"webSocketDebuggerUrl":"ws://127.0.0.1:9222/devtools/browser/redirected"}`))
+	}))
+	defer redirectTarget.Close()
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTarget.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer redirecting.Close()
+	if _, err := ResolveBrowserWSURL(context.Background(), redirecting.URL, ""); err == nil {
+		t.Fatal("expected redirect rejection")
+	}
+	if redirectHits.Load() != 0 {
+		t.Fatalf("CDP redirect was followed %d time(s)", redirectHits.Load())
+	}
+
 	// 404 fallback to DevToolsActivePort
 	srv404 := httptest.NewServer(http.NotFoundHandler())
 	defer srv404.Close()

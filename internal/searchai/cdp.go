@@ -16,6 +16,15 @@ import (
 	"time"
 )
 
+func cdpHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 func defaultDevToolsActivePortPath() string {
 	home, _ := os.UserHomeDir()
 	switch runtime.GOOS {
@@ -52,7 +61,7 @@ func ResolveBrowserWSURL(ctx context.Context, cdpBaseURL, activePortPath string)
 	if err != nil {
 		return "", err
 	}
-	client := &http.Client{Timeout: 2500 * time.Millisecond}
+	client := cdpHTTPClient(2500 * time.Millisecond)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("cannot reach Chrome Remote Debugging at %s: %w", base, err)
