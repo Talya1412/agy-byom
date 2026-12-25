@@ -52,28 +52,87 @@ const (
 // DevinModelUID is the upstream chat_model_uid of the default model.
 const DevinModelUID = "swe-2-1"
 
-// devinEfforts are the effort suffixes SWE-2.1 accepts upstream.
+// devinEfforts are the effort levels of the upstream reasoning ladder. Every
+// family exposes some subset of it (claude/gpt run the full five, gemini tops
+// out at high or xhigh, several flash models start at low), so the configured
+// per-entry ladder — not this set — decides what a given model accepts.
 var devinEfforts = map[string]bool{
-	"low": true, "medium": true, "high": true, "xhigh": true, "max": true,
+	"minimal": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true,
 }
 
-// applyDevinEffort rewrites a bare swe-2-1 model uid to the requested effort
-// variant. Uids that already pin a variant (swe-2-1-max, swe-2-1-lightning)
-// or belong to another family (swe-2-medium) are never rewritten, so an
-// explicit model choice always beats the slider. "minimal" clamps to "low"
-// because upstream rejects swe-2-1-minimal with failed_precondition.
-func applyDevinEffort(uid, effort string) string {
-	e := strings.ToLower(strings.TrimSpace(effort))
-	if e == "minimal" {
-		e = "low"
+// devinEffortRank orders the ladder so out-of-range requests can clamp to the
+// nearest configured rung instead of producing a uid upstream rejects.
+var devinEffortRank = map[string]int{
+	"minimal": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5,
+}
+
+// devinTerminalTokens are uid suffixes that already pin a reasoning effort
+// (claude-opus-5-6-max), a serving variant (-lightning, -priority, -fast) or a
+// special form (-1m, -thinking, -review). A uid ending in one is never
+// effort-rewritten: an explicit model choice always beats the slider.
+var devinTerminalTokens = []string{
+	"-minimal", "-none", "-low", "-medium", "-high", "-xhigh", "-max",
+	"-lightning", "-priority", "-fast", "-1m", "-thinking", "-review",
+}
+
+func devinHasTerminalSuffix(uid string) bool {
+	for _, t := range devinTerminalTokens {
+		if strings.HasSuffix(uid, t) {
+			return true
+		}
 	}
-	if !devinEfforts[e] {
+	return false
+}
+
+// applyDevinEffort rewrites a bare effort-templated model uid with the
+// requested effort: claude-opus-5-6 + high -> claude-opus-5-6-high, or
+// swe-2-1 + max -> swe-2-1-max. Upstream has no bare form for most families —
+// the effort is part of the uid — so the rewrite is what makes the
+// Antigravity thinking slider work across the whole catalog.
+//
+// The rewrite only fires when the entry carries a configured effort ladder
+// (the variadic argument, usually ModelConfig.Thinking.Efforts): standalone
+// uids without one stay bare. Requests outside the ladder clamp to the
+// nearest configured rung instead of emitting a uid upstream would reject
+// with failed_precondition — minimal in particular only exists on a few
+// gemini models, so for everything else it clamps down to low.
+func applyDevinEffort(uid, effort string, configured ...[]string) string {
+	e := strings.ToLower(strings.TrimSpace(effort))
+	if e == "" || !devinEfforts[e] {
 		return uid
 	}
-	if uid == DevinModelUID {
-		return DevinModelUID + "-" + e
+	if devinHasTerminalSuffix(uid) {
+		return uid
 	}
-	return uid
+	var ladder []string
+	if len(configured) > 0 {
+		ladder = configured[0]
+	}
+	if len(ladder) == 0 {
+		return uid
+	}
+	best := ""
+	bestDist := 1 << 30
+	for _, rung := range ladder {
+		r := strings.ToLower(strings.TrimSpace(rung))
+		if !devinEfforts[r] {
+			continue
+		}
+		if r == e {
+			return uid + "-" + r
+		}
+		d := devinEffortRank[e] - devinEffortRank[r]
+		if d < 0 {
+			d = -d
+		}
+		if d < bestDist {
+			best, bestDist = r, d
+		}
+	}
+	if best == "" {
+		return uid
+	}
+	return uid + "-" + best
 }
 
 // ---------------------------------------------------------------------------
@@ -249,10 +308,11 @@ func devinChatPrompt(text string, source int, toolCalls [][]string, toolCallID s
 }
 
 // BuildDevinRequest converts a translated OpenAI chat-completions request into
-// the protobuf body of GetChatMessageRequest. Model is the upstream uid
-// (already effort-resolved); effort is applied on top of bare swe-2-1.
-func BuildDevinRequest(oReq *OpenAIRequest, uid, effort, apiKey, sessionID string) ([]byte, error) {
-	uid = applyDevinEffort(uid, effort)
+// the protobuf body of GetChatMessageRequest. uid is the upstream model uid;
+// effort is applied on top of bare effort-templated uids, validated against
+// the entry's configured ladder when the variadic efforts argument is given.
+func BuildDevinRequest(oReq *OpenAIRequest, uid, effort, apiKey, sessionID string, efforts ...[]string) ([]byte, error) {
+	uid = applyDevinEffort(uid, effort, efforts...)
 	if uid == "" {
 		uid = DevinModelUID
 	}

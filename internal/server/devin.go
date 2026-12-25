@@ -111,7 +111,7 @@ func (s *Server) executeDevinTarget(
 	}
 
 	buildBody := func() ([]byte, error) {
-		protoReq, err := protocol.BuildDevinRequest(oReq, target.Model.ID, oReq.ReasoningEffort, a.Token, newRequestID()[:16])
+		protoReq, err := protocol.BuildDevinRequest(oReq, target.Model.ID, oReq.ReasoningEffort, a.Token, newRequestID()[:16], target.Model.Thinking.Efforts)
 		if err != nil {
 			return nil, err
 		}
