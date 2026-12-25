@@ -2050,14 +2050,16 @@ function mergeSearchAIProviderDraft(prov) {
     existing.models = prov.models || [];
     return;
   }
-  let mi = existing.models.findIndex((m) => m.id === 'google-search-ai-mode');
-  if (mi < 0) mi = 0;
   const remoteModels = Array.isArray(prov.models) ? prov.models : [];
-  let ri = remoteModels.findIndex((m) => m.id === 'google-search-ai-mode');
-  if (ri < 0) ri = 0;
-  if (remoteModels[ri]) {
-    existing.models[mi].emulatedTools = remoteModels[ri].emulatedTools;
-    existing.models[mi].supportsTools = remoteModels[ri].supportsTools;
+  const remoteBuiltin = remoteModels.find((m) => m.id === 'google-search-ai-mode');
+  const mi = existing.models.findIndex((m) => m.id === 'google-search-ai-mode');
+  if (mi < 0) {
+    if (remoteBuiltin) existing.models.push(remoteBuiltin);
+    return;
+  }
+  if (remoteBuiltin) {
+    existing.models[mi].emulatedTools = remoteBuiltin.emulatedTools;
+    existing.models[mi].supportsTools = remoteBuiltin.supportsTools;
   }
 }
 
