@@ -111,6 +111,12 @@ type OpenAIRespMsg struct {
 	ReasoningContent string           `json:"reasoning_content,omitempty"`
 	Reasoning        string           `json:"reasoning,omitempty"`
 	ToolCalls        []OpenAIToolCall `json:"tool_calls,omitempty"`
+	Media            []OpenAIMedia    `json:"-"`
+}
+
+type OpenAIMedia struct {
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
 }
 
 type OpenAIUsage struct {
@@ -385,6 +391,12 @@ func OpenAIUnaryToGemini(resp *OpenAIResponse, modelLabel string, toolCtxs ...*T
 			}
 			if ch.Message.Content != "" {
 				parts = append(parts, GeminiPart{Text: ch.Message.Content})
+			}
+			for _, media := range ch.Message.Media {
+				if strings.TrimSpace(media.MimeType) == "" || strings.TrimSpace(media.Data) == "" {
+					continue
+				}
+				parts = append(parts, GeminiPart{InlineData: &GeminiInlineData{MimeType: media.MimeType, Data: media.Data}})
 			}
 			for _, tc := range ch.Message.ToolCalls {
 				args := decodeToolArgs(tc.Function.Arguments)

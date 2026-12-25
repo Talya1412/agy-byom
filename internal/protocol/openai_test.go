@@ -320,3 +320,15 @@ func TestStreamOpenAIToGeminiNormalizesToolArgs(t *testing.T) {
 		t.Fatalf("stringified Arguments not coerced on stream: %#v", calls[0].Args)
 	}
 }
+
+func TestOpenAIUnaryToGeminiIncludesInlineMedia(t *testing.T) {
+	resp := &OpenAIResponse{Choices: []OpenAIChoice{{FinishReason: "stop", Message: &OpenAIRespMsg{
+		Content: "image ready",
+		Media:   []OpenAIMedia{{MimeType: "image/jpeg", Data: "aGVsbG8="}},
+	}}}}
+	gResp, _ := OpenAIUnaryToGemini(resp, "test-model")
+	parts := gResp.Candidates[0].Content.Parts
+	if len(parts) != 2 || parts[0].Text != "image ready" || parts[1].InlineData == nil || parts[1].InlineData.MimeType != "image/jpeg" || parts[1].InlineData.Data != "aGVsbG8=" {
+		t.Fatalf("inline media not converted: %+v", parts)
+	}
+}

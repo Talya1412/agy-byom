@@ -307,7 +307,7 @@ func TestClientCompleteThroughFakeCDP(t *testing.T) {
 				value := map[string]any{
 					"blocked": false, "text": "4", "complete": true,
 					"url": "https://www.google.com/search?udm=50", "title": "Google Search",
-					"readyState": "complete", "mainLen": 20,
+					"readyState": "complete", "mainLen": 20, "mediaCount": 0, "mediaBytes": 0, "mediaReady": true,
 				}
 				switch {
 				case strings.Contains(req.Params.Expression, "ready: Boolean(ta)"):

@@ -345,7 +345,7 @@ func (c *Client) Complete(ctx context.Context, cdpBaseURL, modelID, variant stri
 		return nil, err
 	}
 
-	replyText, err := c.waitForResponse(ctx, cdp, sid)
+	replyText, media, err := c.waitForResponse(ctx, cdp, sid)
 	if err != nil {
 		if strings.Contains(err.Error(), "cdp recv") || strings.Contains(err.Error(), "cdp send") {
 			c.resetSessionLocked()
@@ -362,6 +362,7 @@ func (c *Client) Complete(ctx context.Context, cdpBaseURL, modelID, variant stri
 			Message: &protocol.OpenAIRespMsg{
 				Role:    "assistant",
 				Content: replyText,
+				Media:   media,
 			},
 		}},
 	}, nil
@@ -536,7 +537,7 @@ func (c *Client) selectVariant(ctx context.Context, cdp *cdpSession, sid, varian
 	return nil
 }
 
-func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid string) (string, error) {
+func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid string) (string, []protocol.OpenAIMedia, error) {
 	deadline := time.Now().Add(30 * time.Second)
 	var lastText string
 	var lastEvalErr string
@@ -553,6 +554,9 @@ func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid strin
 			Title      string `json:"title"`
 			ReadyState string `json:"readyState"`
 			MainLen    int    `json:"mainLen"`
+			MediaCount int    `json:"mediaCount"`
+			MediaBytes int    `json:"mediaBytes"`
+			MediaReady bool   `json:"mediaReady"`
 		}
 		err := c.evalJSON(ctx, cdp, sid, `(() => {
 			const href = location.href || '';
@@ -568,6 +572,9 @@ func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid strin
 
 			let text = '';
 			let complete = false;
+			let mediaCount = 0;
+			let mediaBytes = 0;
+			let mediaReady = true;
 
 			// 1. Primary container (.Zkbeff inside main, excluding sidebar nav)
 			const containers = Array.from(main.querySelectorAll('.Zkbeff')).filter(el => !el.closest('nav, [role="navigation"]'));
@@ -581,6 +588,19 @@ func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid strin
 				if (blocks.length > 0) {
 					text = blocks.map(b => (b.innerText || '').trim()).filter(Boolean).join('\n\n');
 				}
+				for (const img of Array.from(last.querySelectorAll('img'))) {
+					const src = img.currentSrc || img.src || '';
+					if (!src.startsWith('data:image/')) continue;
+					if (!img.complete || img.naturalWidth === 0 || img.naturalHeight === 0) {
+						mediaCount++;
+						mediaBytes += src.length;
+						mediaReady = false;
+						continue;
+					}
+					if (img.naturalWidth < 32 || img.naturalHeight < 32) continue;
+					mediaCount++;
+					mediaBytes += src.length;
+				}
 			}
 
 			// Only an otherwise-unrecognized page may be classified as the unsupported-device
@@ -591,7 +611,7 @@ func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid strin
 
 			// No broad page-text fallback: ordinary Google result or error page copy must
 			// fail closed instead of being mistaken for an AI Mode answer.
-			return { ...diag, blocked: false, text: text.trim(), complete };
+			return { ...diag, blocked: false, text: text.trim(), complete, mediaCount, mediaBytes, mediaReady };
 		})()`, &poll)
 		if err != nil {
 			lastEvalErr = err.Error()
@@ -599,26 +619,63 @@ func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid strin
 			lastEvalErr = ""
 			lastDiag = fmt.Sprintf("url=%q ready=%s mainLen=%d title=%q", poll.URL, poll.ReadyState, poll.MainLen, poll.Title)
 			if poll.Blocked {
-				return "", errors.New(poll.Reason)
+				return "", nil, errors.New(poll.Reason)
 			}
-			if poll.Text != "" {
-				if poll.Text == lastText {
+			if (poll.Text != "" || poll.MediaCount > 0) && poll.MediaReady {
+				fingerprint := fmt.Sprintf("%s\x00%d:%d", poll.Text, poll.MediaCount, poll.MediaBytes)
+				if fingerprint == lastText {
 					stableCount++
 				} else {
-					lastText = poll.Text
+					lastText = fingerprint
 					stableCount = 0
 				}
 				if (poll.Complete && stableCount >= 1) || stableCount >= 4 {
-					return poll.Text, nil
+					var media []protocol.OpenAIMedia
+					if poll.MediaCount > 0 {
+						var err error
+						media, err = c.extractGeneratedMedia(ctx, cdp, sid)
+						if err != nil {
+							return "", nil, fmt.Errorf("extract generated media: %w", err)
+						}
+					}
+					return poll.Text, media, nil
 				}
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return "", fmt.Errorf("google search ai mode canceled (%s; evalErr=%s): %w", lastDiag, lastEvalErr, ctx.Err())
+			return "", nil, fmt.Errorf("google search ai mode canceled (%s; evalErr=%s): %w", lastDiag, lastEvalErr, ctx.Err())
 		case <-time.After(400 * time.Millisecond):
 		}
 	}
 
-	return "", fmt.Errorf("timed out waiting for Google Search AI Mode response (%s; evalErr=%s)", lastDiag, lastEvalErr)
+	return "", nil, fmt.Errorf("timed out waiting for Google Search AI Mode response (%s; evalErr=%s)", lastDiag, lastEvalErr)
+}
+
+func (c *Client) extractGeneratedMedia(ctx context.Context, cdp *cdpSession, sid string) ([]protocol.OpenAIMedia, error) {
+	var media []protocol.OpenAIMedia
+	err := c.evalJSON(ctx, cdp, sid, `(() => {
+		const main = document.querySelector('[role="main"], main, #main, #rcnt') || document.body;
+		if (!main) return [];
+		const containers = Array.from(main.querySelectorAll('.Zkbeff')).filter(el => !el.closest('nav, [role="navigation"]'));
+		const last = containers[containers.length - 1];
+		if (!last) return [];
+		const out = [];
+		const seen = new Set();
+		for (const img of Array.from(last.querySelectorAll('img'))) {
+			const src = img.currentSrc || img.src || '';
+			if (!src.startsWith('data:image/') || img.naturalWidth < 32 || img.naturalHeight < 32) continue;
+			const comma = src.indexOf(',');
+			if (comma < 0) continue;
+			const mimeType = src.slice('data:'.length, comma).split(';')[0];
+			const data = src.slice(comma + 1);
+			if (!mimeType || !data || data.length > 8 * 1024 * 1024) continue;
+			const key = data.length + ':' + data.slice(0, 128) + ':' + data.slice(-64);
+			if (seen.has(key)) continue;
+			seen.add(key);
+			out.push({ mimeType, data });
+		}
+		return out;
+	})()`, &media)
+	return media, err
 }
