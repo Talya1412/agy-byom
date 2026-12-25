@@ -6,6 +6,15 @@ All notable changes to **agy-byom** are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- **Devin (Cognition SWE) provider dialect.** New `devin` API type brings the SWE model lineup (`swe-2.1` with a five-level reasoning slider — `low`/`medium`/`high`/`xhigh`/`max` mapped onto the upstream effort variants — plus `swe-2.1-lightning` and legacy `swe-2-medium`) into the picker, Orchestrator and `/swarm`. The gateway speaks the same reverse-engineered Connect-RPC + hand-rolled protobuf dialect first-party Devin clients use against `server.codeium.com` (`internal/protocol/devin.go`), reuses the OpenAI translation layer for request normalization, and adapts the upstream stream through the Anthropic Messages shape so thinking deltas, tool-call fragment assembly, stop reasons and token usage flow through the existing Gemini conversion unchanged.
+- **Devin sign-in in BYOM Studio.** The Connect tab gains a Devin card with one-click **Detect & sign in**: agy-byom scans the standard credential locations of the Devin CLI (`credentials.toml`) and Devin Desktop (`state.vscdb`, including the WAL where fresh writes land) for the distinctive `devin-session-token$…` shape, validates the candidate upstream, and adopts it — no browser round-trip. Pasting a token works headless and is stored owner-only in `<configDir>/devin/devin-auth-token.json`; scan-detected tokens are intentionally never copied so rotation by the source app is picked up live. Resolution order per request: provider key → saved paste → Devin CLI → Devin Desktop.
+- **i18n for the Devin card** across English, Vietnamese and Chinese, plus a geometric Devin provider icon.
+
+### Fixed
+- **Role encoding in the Devin protobuf builder.** `ChatMessageSource` values are explicit constants now; an earlier draft derived them from `iota` inside a shared const block, which silently shifted every value and made upstream reject non-trivial requests. Regression test pins the wire values.
+- **Tool-call fragment assembly in the Devin stream adapter.** Argument deltas arriving in the same frame as a call's id/name are no longer dropped, and id/name/args fragments are buffered until the Anthropic block can open with complete identity.
+
 ## [1.5.13] - 2026-12-21
 
 ### Added
