@@ -171,6 +171,14 @@ func TestFormatPrompt(t *testing.T) {
 	if len(unicodePrompt) > maxPromptChars || !utf8.ValidString(unicodePrompt) {
 		t.Fatalf("unicode truncation invalid: len=%d valid=%v", len(unicodePrompt), utf8.ValidString(unicodePrompt))
 	}
+
+	longInstructions := FormatPrompt([]protocol.OpenAIMessage{
+		{Role: "system", Content: strings.Repeat("x", maxPromptChars+100)},
+		{Role: "user", Content: "latest request"},
+	})
+	if len(longInstructions) > maxPromptChars || !strings.Contains(longInstructions, "User: latest request") || !utf8.ValidString(longInstructions) {
+		t.Fatalf("latest request not preserved: len=%d valid=%v", len(longInstructions), utf8.ValidString(longInstructions))
+	}
 }
 
 func TestClientCompleteThroughFakeCDP(t *testing.T) {

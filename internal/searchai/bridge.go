@@ -106,30 +106,37 @@ func FormatPrompt(messages []protocol.OpenAIMessage) string {
 		return out
 	}
 
-	sysBlock := ""
+	sysText := ""
 	if len(sysParts) > 0 {
-		sysBlock = "Instructions:\n" + strings.Join(sysParts, "\n\n") + "\n\n"
+		sysText = "Instructions:\n" + strings.Join(sysParts, "\n\n")
+	}
+	if len(turns) == 0 {
+		return strings.TrimSpace(truncatePromptBytes(sysText, maxPromptChars))
 	}
 
-	// Keep the latest turn and as many recent turns as fit within maxPromptChars.
-	var kept []string
-	budget := maxPromptChars - len(sysBlock)
-	if budget < 1000 {
-		budget = 1000
+	// The latest turn is the actual user request, so reserve space for it before
+	// instructions or earlier context. Long system instructions are truncated rather
+	// than allowed to consume the entire browser prompt budget.
+	latest := turns[len(turns)-1]
+	if len(latest) >= maxPromptChars {
+		return strings.TrimSpace(truncatePromptBytes(latest, maxPromptChars))
 	}
-	used := 0
-	for i := len(turns) - 1; i >= 0; i-- {
-		t := turns[i]
-		if len(kept) > 0 && used+len(t)+2 > budget {
+	combined := latest
+	if sysText != "" {
+		available := maxPromptChars - len(combined) - 2
+		if available > 0 {
+			sysText = truncatePromptBytes(sysText, available)
+			if strings.TrimSpace(sysText) != "" {
+				combined = sysText + "\n\n" + combined
+			}
+		}
+	}
+	for i := len(turns) - 2; i >= 0; i-- {
+		turn := turns[i]
+		if len(turn)+2+len(combined) > maxPromptChars {
 			break
 		}
-		kept = append([]string{t}, kept...)
-		used += len(t) + 2
-	}
-
-	combined := sysBlock + strings.Join(kept, "\n\n")
-	if len(combined) > maxPromptChars {
-		combined = truncatePromptBytes(combined, maxPromptChars)
+		combined = turn + "\n\n" + combined
 	}
 	return strings.TrimSpace(combined)
 }
