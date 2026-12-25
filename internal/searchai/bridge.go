@@ -504,27 +504,12 @@ func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid strin
 			if (containers.length > 0) {
 				const last = containers[containers.length - 1];
 				complete = Boolean(last.querySelector('.zkL70c, button.bKxaof'));
+				// Only the answer blocks are authoritative. The surrounding card also
+				// contains the echoed prompt and file-sharing UI; cloning it can return
+				// before the answer streams in and mistake that chrome for a response.
 				const blocks = Array.from(last.querySelectorAll('.n6owBd.awi2gc'));
 				if (blocks.length > 0) {
 					text = blocks.map(b => (b.innerText || '').trim()).filter(Boolean).join('\n\n');
-				} else {
-					const clone = last.cloneNode(true);
-					clone.querySelectorAll('h3.iMqumd, .zkL70c, button, svg').forEach(n => n.remove());
-					text = (clone.innerText || '').trim();
-				}
-			}
-
-			// 2. Semantic fallback: h3 heading mentioning AI / Chế độ AI inside main
-			if (!text) {
-				const h3s = Array.from(main.querySelectorAll('h3')).filter(h => !h.closest('nav, [role="navigation"]') && /ai mode|chế độ ai/i.test(h.innerText || ''));
-				if (h3s.length > 0) {
-					const parent = h3s[h3s.length - 1].parentElement;
-					if (parent) {
-						complete = Boolean(parent.querySelector('button[aria-label*="Copy"], button[aria-label*="Sao chép"], .zkL70c, button.bKxaof'));
-						const clone = parent.cloneNode(true);
-						clone.querySelectorAll('h3, .zkL70c, button, svg').forEach(n => n.remove());
-						text = (clone.innerText || '').trim();
-					}
 				}
 			}
 
