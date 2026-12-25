@@ -17,6 +17,7 @@ var allowedAPITypes = map[string]bool{
 	"openai-responses":   true,
 	"gemini-native":      true,
 	"kiro":               true, // Kiro subscription (CodeWhisperer) via kiro-cli/IDE sign-in or ksk_ key
+	"devin":              true, // Cognition Devin (SWE) via Devin Desktop/CLI session token
 }
 
 var allowedAuthTypes = map[string]bool{
@@ -81,6 +82,18 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 		}
 		if !allowedAuthTypes[p.AuthType] {
 			return fmt.Errorf("provider %q: unsupported auth type %q", p.ID, p.AuthType)
+		}
+		if p.API == "devin" {
+			// Devin authenticates with the session token Devin Desktop/CLI
+			// already holds, or with a token pasted into the provider entry;
+			// the upstream endpoint is fixed inside the dialect.
+			switch p.AuthType {
+			case "", "apiKey", "bearer":
+				p.AuthType = "none"
+			}
+			if strings.TrimSpace(p.BaseURL) == "" {
+				p.BaseURL = "https://devin.ai"
+			}
 		}
 		if p.API == "kiro" {
 			// Kiro authenticates with the sign-in kiro-cli/IDE already holds,

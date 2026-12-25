@@ -230,6 +230,8 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 				statusCode, ttftMs, usage, callErr = s.executeGeminiNativeTarget(r.Context(), w, cfg, attemptReq, target, isStream, wantSSE, &attempt.effort, approxIn)
 			case "kiro":
 				statusCode, ttftMs, usage, callErr = s.executeKiroTarget(r.Context(), w, attemptReq, target, isStream, wantSSE, &attempt.effort, approxIn)
+			case "devin":
+				statusCode, ttftMs, usage, callErr = s.executeDevinTarget(r.Context(), w, attemptReq, target, isStream, wantSSE, &attempt.effort, approxIn)
 			default:
 				statusCode, ttftMs, usage, callErr = s.executeAnthropicTarget(r.Context(), w, cfg, attemptReq, target, isStream, wantSSE, &attempt.effort, approxIn)
 			}

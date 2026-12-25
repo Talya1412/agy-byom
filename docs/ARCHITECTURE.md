@@ -39,6 +39,12 @@ The request stays in Gemini wire format (`internal/protocol/gemini_native.go`) a
 - "Off" effort or a client `thinkingBudget: 0` sends the lowest thinking level (level models cannot disable thinking), `thinkingBudget: 128` on 2.5 Pro, or `0` on 2.5 Flash and on other budget models that declare or ask for it.
 - Empty, truncated or embedded-error responses are typed errors, so fallback can run before any byte reaches the client. A stream that ends without `finishReason` is an error.
 
+   - **Devin / Cognition SWE** (`devin.go`, `internal/auth/devin.go`, `internal/auth/devin_signin.go`):
+     - Speaks the reverse-engineered first-party dialect of `server.codeium.com` (`POST /exa.api_server_pb.ApiServerService/GetChatMessage`, Connect-RPC server-streaming, binary protobuf) with hand-rolled protobuf primitives — no external dependencies. Request normalization rides the OpenAI Chat Completions translator, then `BuildDevinRequest` serializes metadata, chat prompts (verified role mapping: system/developer→`SYS_PROMPT`, user→`USER`, assistant→`SYSTEM`, tool→`TOOL`), tool schemas and tool choice.
+     - The upstream stream is adapted into Anthropic Messages semantics (`DevinStreamToAnthropic` / `DevinStreamToAnthropicSSE`) so unary and SSE conversion reuse the existing Anthropic→Gemini pipeline unchanged; tool-call id/name/args fragments are buffered per call until the block can open with complete identity, and Connect end-of-stream trailers surface upstream errors.
+     - Reasoning effort is carried by the model uid itself: bare `swe-2-1` is rewritten to `swe-2-1-<effort>` (`low`/`medium`/`high`/`xhigh`/`max`, `minimal` clamps to `low`); pinned variants (`swe-2-1-lightning`, `swe-2-medium`) are never rewritten, so the Antigravity thinking slider drives the effort end-to-end on the base entry.
+     - Auth is adoption, not OAuth: `devin-session-token$…` tokens are detected in the Devin CLI `credentials.toml` and Devin Desktop `state.vscdb`/`state.vscdb-wal` by scanning raw bytes (the shape is collision-proof), validated upstream once at sign-in, and re-read per request so rotation by the source app is transparent. Only pasted tokens persist (owner-only, atomic write); scan-detected tokens are never copied.
+
 ### B. CloudCode & AICode Interception (`internal/server/cloudcode.go`)
 
 - Only three metadata endpoints are augmented so Antigravity displays BYOM models alongside native models without binary patching:
