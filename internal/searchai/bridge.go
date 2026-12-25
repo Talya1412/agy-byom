@@ -652,30 +652,75 @@ func (c *Client) waitForResponse(ctx context.Context, cdp *cdpSession, sid strin
 	return "", nil, fmt.Errorf("timed out waiting for Google Search AI Mode response (%s; evalErr=%s)", lastDiag, lastEvalErr)
 }
 
+const generatedImageScanPrelude = `
+function scanGeneratedImages() {
+	const main = document.querySelector('[role="main"], main, #main, #rcnt') || document.body;
+	if (!main) return [];
+	const containers = Array.from(main.querySelectorAll('.Zkbeff')).filter(el => !el.closest('nav, [role="navigation"]'));
+	const last = containers[containers.length - 1];
+	if (!last) return [];
+	const out = [];
+	const seen = new Set();
+	for (const img of Array.from(last.querySelectorAll('img'))) {
+		const src = img.currentSrc || img.src || '';
+		if (!src.startsWith('data:image/') || img.naturalWidth < 32 || img.naturalHeight < 32) continue;
+		const comma = src.indexOf(',');
+		if (comma < 0) continue;
+		const mimeType = src.slice('data:'.length, comma).split(';')[0];
+		const data = src.slice(comma + 1);
+		if (!mimeType || !data) continue;
+		const key = data.length + ':' + data.slice(0, 128) + ':' + data.slice(-64);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push({ mimeType, data, key, length: data.length });
+	}
+	return out;
+}
+`
+
+type generatedImageDescriptor struct {
+	MimeType string `json:"mimeType"`
+	Key      string `json:"key"`
+	Length   int    `json:"length"`
+}
+
+const generatedImageChunkChars = 1 << 20
+
 func (c *Client) extractGeneratedMedia(ctx context.Context, cdp *cdpSession, sid string) ([]protocol.OpenAIMedia, error) {
-	var media []protocol.OpenAIMedia
-	err := c.evalJSON(ctx, cdp, sid, `(() => {
-		const main = document.querySelector('[role="main"], main, #main, #rcnt') || document.body;
-		if (!main) return [];
-		const containers = Array.from(main.querySelectorAll('.Zkbeff')).filter(el => !el.closest('nav, [role="navigation"]'));
-		const last = containers[containers.length - 1];
-		if (!last) return [];
-		const out = [];
-		const seen = new Set();
-		for (const img of Array.from(last.querySelectorAll('img'))) {
-			const src = img.currentSrc || img.src || '';
-			if (!src.startsWith('data:image/') || img.naturalWidth < 32 || img.naturalHeight < 32) continue;
-			const comma = src.indexOf(',');
-			if (comma < 0) continue;
-			const mimeType = src.slice('data:'.length, comma).split(';')[0];
-			const data = src.slice(comma + 1);
-			if (!mimeType || !data) continue;
-			const key = data.length + ':' + data.slice(0, 128) + ':' + data.slice(-64);
-			if (seen.has(key)) continue;
-			seen.add(key);
-			out.push({ mimeType, data });
+	var descriptors []generatedImageDescriptor
+	if err := c.evalJSON(ctx, cdp, sid, generatedImageScanPrelude+`(() => scanGeneratedImages().map(item => ({ mimeType: item.mimeType, key: item.key, length: item.length })))()`, &descriptors); err != nil {
+		return nil, err
+	}
+	media := make([]protocol.OpenAIMedia, 0, len(descriptors))
+	for _, desc := range descriptors {
+		var data strings.Builder
+		data.Grow(desc.Length)
+		for offset := 0; offset < desc.Length; offset += generatedImageChunkChars {
+			end := offset + generatedImageChunkChars
+			if end > desc.Length {
+				end = desc.Length
+			}
+			expr := generatedImageScanPrelude + fmt.Sprintf(`(() => {
+				const item = scanGeneratedImages().find(candidate => candidate.key === '%s');
+				if (!item) return { found: false, chunk: '' };
+				return { found: true, chunk: item.data.slice(%d, %d) };
+			})()`, desc.Key, offset, end)
+			var payload struct {
+				Found bool   `json:"found"`
+				Chunk string `json:"chunk"`
+			}
+			if err := c.evalJSON(ctx, cdp, sid, expr, &payload); err != nil {
+				return nil, err
+			}
+			if !payload.Found || payload.Chunk == "" {
+				return nil, fmt.Errorf("generated image changed while extracting data at offset %d", offset)
+			}
+			data.WriteString(payload.Chunk)
 		}
-		return out;
-	})()`, &media)
-	return media, err
+		if data.Len() != desc.Length {
+			return nil, fmt.Errorf("generated image extraction truncated: got %d of %d bytes", data.Len(), desc.Length)
+		}
+		media = append(media, protocol.OpenAIMedia{MimeType: desc.MimeType, Data: data.String()})
+	}
+	return media, nil
 }
