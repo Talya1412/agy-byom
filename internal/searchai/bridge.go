@@ -79,7 +79,7 @@ func (c *Client) CloseBrowser(ctx context.Context, cdpBaseURL string) error {
 
 // FormatPrompt converts OpenAI messages into a compact prompt string bounded by
 // maxPromptChars, keeping system instructions and the latest user message.
-func FormatPrompt(messages []protocol.OpenAIMessage) string {
+func FormatPrompt(messages []protocol.OpenAIMessage, protectedSystemBytes ...int) string {
 	var sysParts []string
 	var turns []string
 
@@ -114,37 +114,49 @@ func FormatPrompt(messages []protocol.OpenAIMessage) string {
 		return strings.TrimSpace(truncatePromptBytes(sysText, maxPromptChars))
 	}
 
-	// Keep system instructions before the transcript, while reserving space for
-	// the latest turn. Tool-use instructions are highest-priority system content;
-	// older conversation turns are the first thing omitted when space is tight.
+	// Keep system instructions before the transcript. The protected prefix is
+	// required for text-tool decoding; otherwise the latest turn wins the budget
+	// over non-critical system/context text, because it is the actual request.
 	latest := turns[len(turns)-1]
-	latestPart := latest
 	sysPart := ""
 	if sysText != "" {
 		sepLen := 2
-		if len(sysText)+len(latest)+sepLen <= maxPromptChars {
+		protectedLen := 0
+		if len(protectedSystemBytes) > 0 {
+			protectedLen = protectedSystemBytes[0]
+		}
+		if protectedLen > 0 {
+			protectedLen += len("Instructions:\n")
+		}
+		if protectedLen > len(sysText) {
+			protectedLen = len(sysText)
+		}
+		switch {
+		case len(sysText)+len(latest)+sepLen <= maxPromptChars:
 			sysPart = sysText
-		} else {
-			latestReserve := len(latest)
-			if latestReserve > 1000 {
-				latestReserve = 1000
+		case protectedLen+len(latest)+sepLen <= maxPromptChars:
+			sysPart = truncatePromptBytes(sysText, maxPromptChars-len(latest)-sepLen)
+		default:
+			systemBudget := protectedLen
+			if systemBudget > maxPromptChars-sepLen-1 {
+				systemBudget = maxPromptChars - sepLen - 1
 			}
-			sysBudget := maxPromptChars - latestReserve - sepLen
-			if sysBudget < 0 {
-				sysBudget = 0
+			if systemBudget < 0 {
+				systemBudget = 0
 			}
-			sysPart = truncatePromptBytes(sysText, sysBudget)
+			sysPart = truncatePromptBytes(sysText, systemBudget)
 		}
 	}
 
-	latestBudget := maxPromptChars
-	if sysPart != "" {
-		latestBudget -= len(sysPart) + 2
+	sepLen := 0
+	if strings.TrimSpace(sysPart) != "" {
+		sepLen = 2
 	}
+	latestBudget := maxPromptChars - len(sysPart) - sepLen
 	if latestBudget < 0 {
 		latestBudget = 0
 	}
-	latestPart = truncatePromptBytes(latest, latestBudget)
+	latestPart := truncatePromptBytes(latest, latestBudget)
 
 	currentParts := make([]string, 0, 2)
 	if strings.TrimSpace(sysPart) != "" {
@@ -228,8 +240,8 @@ func extractOpenAIMessageText(content any) string {
 	}
 }
 
-func (c *Client) Complete(ctx context.Context, cdpBaseURL, modelID string, messages []protocol.OpenAIMessage) (*protocol.OpenAIResponse, error) {
-	prompt := FormatPrompt(messages)
+func (c *Client) Complete(ctx context.Context, cdpBaseURL, modelID string, messages []protocol.OpenAIMessage, protectedSystemBytes ...int) (*protocol.OpenAIResponse, error) {
+	prompt := FormatPrompt(messages, protectedSystemBytes...)
 	if strings.TrimSpace(prompt) == "" {
 		return nil, errors.New("empty prompt for Google Search AI Mode")
 	}

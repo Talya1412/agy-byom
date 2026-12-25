@@ -13,7 +13,10 @@ func TestTextToolsInstructionsStayFirst(t *testing.T) {
 		}}}},
 		Messages: []OpenAIMessage{{Role: "system", Content: "original instructions"}, {Role: "user", Content: "read it"}},
 	}
-	PrepareTextTools(&req, &GeminiRequest{}, []string{"read_file"})
+	bridge := PrepareTextTools(&req, &GeminiRequest{}, []string{"read_file"})
+	if bridge.ProtectedSystemBytes() != len(bridge.instruction) || bridge.ProtectedSystemBytes() == 0 {
+		t.Fatalf("unexpected protected instruction length: %d", bridge.ProtectedSystemBytes())
+	}
 	if len(req.Messages) != 2 || req.Messages[0].Role != "system" {
 		t.Fatalf("unexpected messages after text-tool preparation: %+v", req.Messages)
 	}

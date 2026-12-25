@@ -242,9 +242,18 @@ func TestFormatPrompt(t *testing.T) {
 	longUserTurn := FormatPrompt([]protocol.OpenAIMessage{
 		{Role: "system", Content: toolInstructions},
 		{Role: "user", Content: strings.Repeat("u", maxPromptChars+100)},
-	})
+	}, len(toolInstructions))
 	if len(longUserTurn) > maxPromptChars || !strings.Contains(longUserTurn, toolInstructions) || !strings.Contains(longUserTurn, "User: uuu") {
 		t.Fatalf("tool instructions or latest turn not preserved: len=%d", len(longUserTurn))
+	}
+
+	latestText := strings.Repeat("u", 2000)
+	unprotected := FormatPrompt([]protocol.OpenAIMessage{
+		{Role: "system", Content: strings.Repeat("x", maxPromptChars+100)},
+		{Role: "user", Content: latestText},
+	})
+	if len(unprotected) > maxPromptChars || !strings.Contains(unprotected, "User: "+latestText) {
+		t.Fatalf("unprotected latest turn was truncated: len=%d", len(unprotected))
 	}
 }
 

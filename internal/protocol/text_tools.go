@@ -10,9 +10,10 @@ import (
 
 // TextTools is scoped to one completion. Never interpret examples or partial streams as calls.
 type TextTools struct {
-	marker    string
-	functions map[string]OpenAIFunction
-	required  bool
+	marker      string
+	functions   map[string]OpenAIFunction
+	required    bool
+	instruction string
 }
 
 func PrepareTextTools(out *OpenAIRequest, req *GeminiRequest, allow []string) *TextTools {
@@ -54,12 +55,22 @@ func PrepareTextTools(out *OpenAIRequest, req *GeminiRequest, allow []string) *T
 	if b.required {
 		prompt += " A tool request is mandatory."
 	}
+	b.instruction = prompt
 	if len(out.Messages) > 0 && out.Messages[0].Role == "system" {
 		out.Messages[0].Content = prompt + "\n\n" + fmt.Sprint(out.Messages[0].Content)
 	} else {
 		out.Messages = append([]OpenAIMessage{{Role: "system", Content: prompt}}, out.Messages...)
 	}
 	return b
+}
+
+// ProtectedSystemBytes is the length of the exact instruction prefix that must
+// survive browser-prompt truncation for Decode to recognize a tool request.
+func (b *TextTools) ProtectedSystemBytes() int {
+	if b == nil {
+		return 0
+	}
+	return len(b.instruction)
 }
 
 func (b *TextTools) Decode(resp *OpenAIResponse) error {

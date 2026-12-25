@@ -958,7 +958,7 @@ func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
 		}
 		bridge := protocol.PrepareTextTools(oReq, gReq, tOpts.Model.EmulatedTools)
 		start := time.Now()
-		oResp, serr := s.searchAI.Complete(ctx, prov.BaseURL, modelID, oReq.Messages)
+		oResp, serr := s.searchAI.Complete(ctx, prov.BaseURL, modelID, oReq.Messages, bridge.ProtectedSystemBytes())
 		latencyMs := time.Since(start).Milliseconds()
 		toolCalled, toolName := false, ""
 		errMsg := ""

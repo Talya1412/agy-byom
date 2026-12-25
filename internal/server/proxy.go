@@ -630,7 +630,7 @@ func (s *Server) executeOpenAITarget(
 	bridge := protocol.PrepareTextTools(oReq, gReq, target.Model.EmulatedTools)
 	if isSearchAIProvider(target.Provider) {
 		reqStart := time.Now()
-		oResp, err := s.searchAI.Complete(ctx, target.Provider.BaseURL, target.Model.ID, oReq.Messages)
+		oResp, err := s.searchAI.Complete(ctx, target.Provider.BaseURL, target.Model.ID, oReq.Messages, bridge.ProtectedSystemBytes())
 		ttft := time.Since(reqStart).Milliseconds()
 		if err != nil {
 			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
