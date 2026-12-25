@@ -113,7 +113,7 @@ func LaunchDedicatedChrome(ctx context.Context, cdpBaseURL string, headless bool
 	if err := cmd.Start(); err != nil {
 		return LaunchResult{}, fmt.Errorf("start Chrome: %w", err)
 	}
-	_ = cmd.Process.Release()
+	go func() { _ = cmd.Wait() }()
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
