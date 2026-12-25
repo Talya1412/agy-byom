@@ -110,6 +110,64 @@ func TestSearchAIConfigureStatusAndRemove(t *testing.T) {
 	}
 }
 
+func TestSearchAIConfigurePreservesExistingModelChoices(t *testing.T) {
+	srv, ts := newSearchAITestServer(t)
+
+	resp, err := ts.Client().Post(ts.URL+"/api/v1/search-ai/configure", "application/json", strings.NewReader(`{"cdpUrl":"http://127.0.0.1:9333","emulateTools":false}`))
+	if err != nil {
+		t.Fatalf("initial configure POST: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("initial configure status = %d", resp.StatusCode)
+	}
+
+	cfg := srv.store.Get()
+	for i := range cfg.Providers {
+		if cfg.Providers[i].ID == searchai.ProviderID {
+			cfg.Providers[i].Name = "Custom Search"
+			cfg.Providers[i].Models[0].Enabled = false
+			cfg.Providers[i].Models[0].Alias = "custom-search-alias"
+			cfg.Providers[i].Models[0].ContextWindow = 12345
+			break
+		}
+	}
+	if err := srv.store.Save(cfg); err != nil {
+		t.Fatalf("save customized config: %v", err)
+	}
+
+	resp, err = ts.Client().Post(ts.URL+"/api/v1/search-ai/configure", "application/json", strings.NewReader(`{"cdpUrl":"http://127.0.0.1:9444","emulateTools":true}`))
+	if err != nil {
+		t.Fatalf("reconfigure POST: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reconfigure status = %d", resp.StatusCode)
+	}
+
+	cfg = srv.store.Get()
+	for _, p := range cfg.Providers {
+		if p.ID != searchai.ProviderID {
+			continue
+		}
+		if p.BaseURL != "http://127.0.0.1:9444" || p.Name != "Custom Search" {
+			t.Fatalf("provider customization not preserved: %+v", p)
+		}
+		if len(p.Models) != 1 {
+			t.Fatalf("unexpected models: %+v", p.Models)
+		}
+		m := p.Models[0]
+		if m.Enabled || m.Alias != "custom-search-alias" || m.ContextWindow != 12345 {
+			t.Fatalf("model customization not preserved: %+v", m)
+		}
+		if len(m.EmulatedTools) != 2 || !m.SupportsTools {
+			t.Fatalf("emulated tools not updated: %+v", m)
+		}
+		return
+	}
+	t.Fatal("search provider missing after reconfigure")
+}
+
 func TestSearchAIConfigureRejectsInvalidCDPURL(t *testing.T) {
 	_, ts := newSearchAITestServer(t)
 	for _, bad := range []string{"https://127.0.0.1:9222", "http://example.com:9222", "http://127.0.0.1"} {

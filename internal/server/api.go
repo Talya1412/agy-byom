@@ -1558,6 +1558,23 @@ func (s *Server) handleSearchAIConfigure(w http.ResponseWriter, r *http.Request)
 	replaced := false
 	for i := range cfg.Providers {
 		if cfg.Providers[i].ID == searchai.ProviderID {
+			existing := cfg.Providers[i]
+			prov.Enabled = existing.Enabled
+			if strings.TrimSpace(existing.Name) != "" {
+				prov.Name = existing.Name
+			}
+			if len(existing.Models) > 0 {
+				prov.Models = existing.Models
+				modelIdx := 0
+				for j := range prov.Models {
+					if prov.Models[j].ID == searchai.ModelID {
+						modelIdx = j
+						break
+					}
+				}
+				prov.Models[modelIdx].EmulatedTools = append([]string(nil), emulated...)
+				prov.Models[modelIdx].SupportsTools = len(emulated) > 0
+			}
 			cfg.Providers[i] = prov
 			replaced = true
 			break
