@@ -1,6 +1,9 @@
 package protocol
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestTextToolsInstructionsStayFirst(t *testing.T) {
 	req := OpenAIRequest{
@@ -11,11 +14,11 @@ func TestTextToolsInstructionsStayFirst(t *testing.T) {
 		Messages: []OpenAIMessage{{Role: "system", Content: "original instructions"}, {Role: "user", Content: "read it"}},
 	}
 	PrepareTextTools(&req, &GeminiRequest{}, []string{"read_file"})
-	if len(req.Messages) != 3 || req.Messages[0].Role != "system" || req.Messages[1].Content != "original instructions" {
+	if len(req.Messages) != 2 || req.Messages[0].Role != "system" {
 		t.Fatalf("unexpected messages after text-tool preparation: %+v", req.Messages)
 	}
 	got, _ := req.Messages[0].Content.(string)
-	if len(got) == 0 || got == "original instructions" {
+	if !strings.HasPrefix(got, "Answer normally or request one tool") || !strings.Contains(got, "\n\noriginal instructions") {
 		t.Fatalf("tool instructions were not prepended: %+v", req.Messages)
 	}
 }
