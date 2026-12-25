@@ -20,26 +20,48 @@ func TestDevinSourceEnumValues(t *testing.T) {
 }
 
 func TestApplyDevinEffort(t *testing.T) {
+	full := []string{"low", "medium", "high", "xhigh", "max"}
+	flash := []string{"low", "medium", "high"}
+	withMinimal := []string{"minimal", "low", "medium", "high"}
 	cases := []struct {
 		uid, effort, want string
+		ladder            []string
 	}{
-		{"swe-2-1", "low", "swe-2-1-low"},
-		{"swe-2-1", "medium", "swe-2-1-medium"},
-		{"swe-2-1", "high", "swe-2-1-high"},
-		{"swe-2-1", "xhigh", "swe-2-1-xhigh"},
-		{"swe-2-1", "max", "swe-2-1-max"},
-		{"swe-2-1", "minimal", "swe-2-1-low"}, // clamp: upstream rejects -minimal
-		{"swe-2-1", "HIGH", "swe-2-1-high"},   // case-insensitive
-		{"swe-2-1", "", "swe-2-1"},            // no effort, no rewrite
-		{"swe-2-1", "banana", "swe-2-1"},      // unknown effort, no rewrite
+		{"swe-2-1", "low", "swe-2-1-low", full},
+		{"swe-2-1", "medium", "swe-2-1-medium", full},
+		{"swe-2-1", "high", "swe-2-1-high", full},
+		{"swe-2-1", "xhigh", "swe-2-1-xhigh", full},
+		{"swe-2-1", "max", "swe-2-1-max", full},
+		{"swe-2-1", "minimal", "swe-2-1-low", full}, // clamp: upstream rejects -minimal
+		{"swe-2-1", "HIGH", "swe-2-1-high", full},   // case-insensitive
+		{"swe-2-1", "", "swe-2-1", full},            // no effort, no rewrite
+		{"swe-2-1", "banana", "swe-2-1", full},      // unknown effort, no rewrite
 		// explicit variants and other families are never rewritten:
-		{"swe-2-1-max", "low", "swe-2-1-max"},
-		{"swe-2-1-lightning", "max", "swe-2-1-lightning"},
-		{"swe-2-medium", "high", "swe-2-medium"},
+		{"swe-2-1-max", "low", "swe-2-1-max", full},
+		{"swe-2-1-lightning", "max", "swe-2-1-lightning", full},
+		{"swe-2-medium", "high", "swe-2-medium", full},
+		// generalized families — upstream has no bare form, effort is in the uid:
+		{"claude-opus-5-6", "high", "claude-opus-5-6-high", full},
+		{"claude-opus-5-6", "minimal", "claude-opus-5-6-low", full},
+		{"gpt-6-luna", "xhigh", "gpt-6-luna-xhigh", full},
+		{"gemini-3-7-flash", "high", "gemini-3-7-flash-high", flash},
+		// clamping to the configured ladder instead of emitting invalid uids:
+		{"gemini-3-7-flash", "max", "gemini-3-7-flash-high", flash},     // above ladder clamps up
+		{"gemini-3-7-flash", "xhigh", "gemini-3-7-flash-high", flash},   // above ladder clamps up
+		{"gemini-helium", "minimal", "gemini-helium-minimal", withMinimal}, // minimal exists here
+		{"swe-2-flash", "low", "swe-2-flash-medium", []string{"medium", "high", "max"}}, // below ladder clamps down
+		// no configured ladder: bare uid stays bare (standalone entries)
+		{"kimi-k2-7", "high", "kimi-k2-7", nil},
+		{"claude-opus-5-6", "high", "claude-opus-5-6", nil},
+		// terminal suffixes pin the uid even when a ladder is configured:
+		{"claude-opus-5-6-max", "low", "claude-opus-5-6-max", full},
+		{"claude-opus-4-6-1m", "high", "claude-opus-4-6-1m", full},
+		{"claude-opus-4-6-thinking", "low", "claude-opus-4-6-thinking", full},
+		{"gpt-5-5-review", "high", "gpt-5-5-review", full},
 	}
 	for _, tc := range cases {
-		if got := applyDevinEffort(tc.uid, tc.effort); got != tc.want {
-			t.Errorf("applyDevinEffort(%q, %q) = %q, want %q", tc.uid, tc.effort, got, tc.want)
+		if got := applyDevinEffort(tc.uid, tc.effort, tc.ladder); got != tc.want {
+			t.Errorf("applyDevinEffort(%q, %q, %v) = %q, want %q", tc.uid, tc.effort, tc.ladder, got, tc.want)
 		}
 	}
 }
@@ -68,7 +90,7 @@ func TestBuildDevinRequestStructure(t *testing.T) {
 			{Role: "user", Content: "how are you"},
 		},
 	}
-	body, err := BuildDevinRequest(oReq, "swe-2-1", "max", "devin-session-token$abc", "sess1")
+	body, err := BuildDevinRequest(oReq, "swe-2-1", "max", "devin-session-token$abc", "sess1", []string{"low", "medium", "high", "xhigh", "max"})
 	if err != nil {
 		t.Fatal(err)
 	}
