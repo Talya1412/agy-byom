@@ -256,18 +256,11 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 var errStreamCommitted = errors.New("stream already committed to client")
 
 // completeSearchAIWithTools decodes text-emulated tool requests. Browser models
-// occasionally ignore the mandatory JSON contract even when they understand it;
-// retry once with the refusal visible in the transcript before surfacing a 502.
+// occasionally produce malformed tool JSON even when they understand the
+// contract; retry once with the original request before surfacing a 502.
 func (s *Server) completeSearchAIWithTools(ctx context.Context, baseURL, modelID, variant string, messages []protocol.OpenAIMessage, bridge *protocol.TextTools) (*protocol.OpenAIResponse, error) {
 	if bridge == nil {
 		return s.searchAI.Complete(ctx, baseURL, modelID, variant, messages, 0)
-	}
-	if !bridge.Required() {
-		resp, err := s.searchAI.Complete(ctx, baseURL, modelID, variant, messages, bridge.ProtectedSystemBytes())
-		if err != nil {
-			return nil, err
-		}
-		return resp, bridge.Decode(resp)
 	}
 	original := append([]protocol.OpenAIMessage(nil), messages...)
 	originalRequest := ""

@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -70,6 +71,54 @@ func TestTextToolsWildcardNestedSchemaAndCodeFence(t *testing.T) {
 	}
 	if len(m.ToolCalls) != 1 || m.ToolCalls[0].Function.Name != "write_file" {
 		t.Fatalf("unexpected nested tool call: %+v", m.ToolCalls)
+	}
+}
+
+func TestTextToolsRepairsWindowsCommandJSON(t *testing.T) {
+	req := OpenAIRequest{Tools: []OpenAITool{{Function: OpenAIFunction{Name: "run_command", Parameters: map[string]any{
+		"required": []string{"CommandLine"},
+		"properties": map[string]any{
+			"CommandLine":       map[string]any{"type": "string"},
+			"WaitMsBeforeAsync": map[string]any{"type": "number"},
+			"toolSummary":       map[string]any{"type": "string"},
+		},
+	}}}}, Messages: []OpenAIMessage{{Role: "user", Content: "list downloads"}}}
+	b := PrepareTextTools(&req, &GeminiRequest{}, []string{"*"})
+	b.marker = "token"
+	m := &OpenAIRespMsg{Content: `{"call":"token","name":"run_command","arguments":{"CommandLine":"Get-ChildItem -Path "$env:USERPROFILE\.gemini\antigravity\brain" -Recurse; Get-ChildItem 'C:\Users\hoang\Downloads'","WaitMsBeforeAsync":5000,"toolSummary":"Tìm ảnh"}}`}
+	if err := b.Decode(&OpenAIResponse{Choices: []OpenAIChoice{{FinishReason: "stop", Message: m}}}); err != nil {
+		t.Fatalf("Decode repaired Windows command: %v", err)
+	}
+	if len(m.ToolCalls) != 1 {
+		t.Fatalf("missing repaired tool call: %+v", m)
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(m.ToolCalls[0].Function.Arguments), &args); err != nil {
+		t.Fatalf("unmarshal repaired arguments: %v", err)
+	}
+	want := `Get-ChildItem -Path "$env:USERPROFILE\.gemini\antigravity\brain" -Recurse; Get-ChildItem 'C:\Users\hoang\Downloads'`
+	if args["CommandLine"] != want {
+		t.Fatalf("unexpected command:\nwant %q\ngot  %q", want, args["CommandLine"])
+	}
+}
+
+func TestTextToolsHumanReadableToolHistory(t *testing.T) {
+	req := OpenAIRequest{
+		Tools: []OpenAITool{{Function: OpenAIFunction{Name: "run_command", Parameters: map[string]any{"properties": map[string]any{}}}}},
+		Messages: []OpenAIMessage{
+			{Role: "assistant", ToolCalls: []OpenAIToolCall{{ID: "call_1", Function: OpenAIFunctionCall{Name: "run_command", Arguments: `{"CommandLine":"hostname"}`}}}},
+			{Role: "tool", Name: "run_command", ToolCallID: "call_1", Content: "Command output: TALYA"},
+			{Role: "user", Content: "summarize it"},
+		},
+	}
+	PrepareTextTools(&req, &GeminiRequest{}, []string{"*"})
+	assistantHistory, _ := req.Messages[1].Content.(string)
+	toolHistory, _ := req.Messages[2].Content.(string)
+	if !strings.Contains(assistantHistory, "Historical assistant tool request") || !strings.Contains(toolHistory, "Historical tool result from run_command") || !strings.Contains(toolHistory, "Command output: TALYA") {
+		t.Fatalf("tool history not human-readable: %+v", req.Messages)
+	}
+	if strings.Contains(toolHistory, `"role":"tool"`) {
+		t.Fatalf("tool history still uses nested transport JSON: %s", toolHistory)
 	}
 }
 
