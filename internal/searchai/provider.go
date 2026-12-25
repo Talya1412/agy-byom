@@ -15,6 +15,12 @@ const (
 	ModelID      = "google-search-ai-mode"
 	ModelAlias   = "google-search-ai"
 	DefaultCDP   = "http://127.0.0.1:9222"
+
+	// CatalogContextWindow is deliberately much larger than the browser prompt
+	// budget. Antigravity refuses to serialize agent trajectories for small
+	// catalog windows before the bridge gets a chance to compact the prompt.
+	CatalogContextWindow = 200000
+	LegacyContextWindow  = 32000
 )
 
 func NormalizeCDPURL(raw string) (string, error) {
@@ -67,7 +73,7 @@ func BuildProviderConfig(cdpURL string, emulated []string) config.ProviderConfig
 			Name:          ProviderName,
 			Enabled:       true,
 			Inputs:        []string{"text"},
-			ContextWindow: 32000,
+			ContextWindow: CatalogContextWindow,
 			MaxTokens:     8192,
 			DefaultMaxOut: 4096,
 			SupportsTools: len(emulated) > 0,

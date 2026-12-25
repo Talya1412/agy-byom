@@ -282,3 +282,54 @@ func strconvQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+func TestSearchAIConfigureUpgradesLegacyCatalogShape(t *testing.T) {
+	srv, ts := newSearchAITestServer(t)
+
+	resp, err := ts.Client().Post(ts.URL+"/api/v1/search-ai/configure", "application/json", strings.NewReader(`{"cdpUrl":"http://127.0.0.1:9333"}`))
+	if err != nil {
+		t.Fatalf("initial configure POST: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("initial configure status = %d", resp.StatusCode)
+	}
+
+	cfg := srv.store.Get()
+	for i := range cfg.Providers {
+		if cfg.Providers[i].ID == searchai.ProviderID {
+			cfg.Providers[i].Models[0].ContextWindow = searchai.LegacyContextWindow
+			cfg.Providers[i].Models[0].Reasoning = true
+			cfg.Providers[i].Models[0].Thinking = config.ThinkingConfig{Mode: "anthropic-adaptive", Efforts: []string{"low", "high"}, DefaultLevel: "high"}
+			break
+		}
+	}
+	if err := srv.store.Save(cfg); err != nil {
+		t.Fatalf("save legacy-shaped config: %v", err)
+	}
+
+	resp, err = ts.Client().Post(ts.URL+"/api/v1/search-ai/configure", "application/json", strings.NewReader(`{"cdpUrl":"http://127.0.0.1:9333"}`))
+	if err != nil {
+		t.Fatalf("reconfigure POST: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reconfigure status = %d", resp.StatusCode)
+	}
+
+	cfg = srv.store.Get()
+	for _, p := range cfg.Providers {
+		if p.ID != searchai.ProviderID {
+			continue
+		}
+		m := p.Models[0]
+		if m.ContextWindow != searchai.CatalogContextWindow {
+			t.Fatalf("legacy context window not upgraded: %+v", m)
+		}
+		if m.Reasoning || m.Thinking.Mode != "" || len(m.Thinking.Efforts) != 0 {
+			t.Fatalf("unsupported reasoning catalog shape preserved: %+v", m)
+		}
+		return
+	}
+	t.Fatal("search provider missing after reconfigure")
+}

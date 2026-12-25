@@ -1584,6 +1584,13 @@ func (s *Server) handleSearchAIConfigure(w http.ResponseWriter, r *http.Request)
 				if modelIdx >= 0 {
 					prov.Models[modelIdx].EmulatedTools = append([]string(nil), emulated...)
 					prov.Models[modelIdx].SupportsTools = len(emulated) > 0
+					// The browser bridge has no thinking-effort control; advertising
+					// reasoning variants makes Antigravity offer levels it cannot honor.
+					prov.Models[modelIdx].Reasoning = false
+					prov.Models[modelIdx].Thinking = config.ThinkingConfig{}
+					if prov.Models[modelIdx].ContextWindow == searchai.LegacyContextWindow {
+						prov.Models[modelIdx].ContextWindow = searchai.CatalogContextWindow
+					}
 				} else {
 					prov.Models = append(prov.Models, defaultModel)
 				}

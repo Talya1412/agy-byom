@@ -250,6 +250,14 @@ func (c *Client) Complete(ctx context.Context, cdpBaseURL, modelID string, messa
 	defer c.mu.Unlock()
 
 	cdp, err := c.ensureSessionLocked(ctx, cdpBaseURL)
+	if err != nil && strings.Contains(err.Error(), "cannot reach Chrome Remote Debugging") {
+		// Selecting this model in Antigravity is an explicit request to use the
+		// browser bridge. Start the dedicated signed-in profile instead of failing
+		// every turn merely because Chrome was closed or the machine rebooted.
+		if _, launchErr := LaunchDedicatedChrome(ctx, cdpBaseURL, false); launchErr == nil {
+			cdp, err = c.ensureSessionLocked(ctx, cdpBaseURL)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
