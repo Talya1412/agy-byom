@@ -1573,7 +1573,16 @@ func (s *Server) handleSearchAIConfigure(w http.ResponseWriter, r *http.Request)
 						break
 					}
 				}
+				if modelIdx < 0 {
+					for j := range prov.Models {
+						if prov.Models[j].Alias == searchai.ModelAlias {
+							modelIdx = j
+							break
+						}
+					}
+				}
 				if modelIdx >= 0 {
+					prov.Models[modelIdx].ID = searchai.ModelID
 					prov.Models[modelIdx].EmulatedTools = append([]string(nil), emulated...)
 					prov.Models[modelIdx].SupportsTools = len(emulated) > 0
 				} else {

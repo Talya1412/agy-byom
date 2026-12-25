@@ -2026,6 +2026,10 @@ function searchAIProvider() {
   return (state.config?.providers || []).find((p) => p.id === 'google-search-ai') || null;
 }
 
+function searchAIBuiltinModel(prov) {
+  return (prov?.models || []).find((m) => m.id === 'google-search-ai-mode') || null;
+}
+
 function mergeSearchAIProviderDraft(prov) {
   if (!state.config || !prov) return;
   const providers = state.config.providers || (state.config.providers = []);
@@ -2053,14 +2057,20 @@ function mergeSearchAIProviderDraft(prov) {
   const remoteModels = Array.isArray(prov.models) ? prov.models : [];
   const remoteBuiltin = remoteModels.find((m) => m.id === 'google-search-ai-mode');
   const mi = existing.models.findIndex((m) => m.id === 'google-search-ai-mode');
+  if (!remoteBuiltin) return;
   if (mi < 0) {
-    if (remoteBuiltin) existing.models.push(remoteBuiltin);
+    const aliasIdx = existing.models.findIndex((m) => m.alias === 'google-search-ai');
+    if (aliasIdx >= 0) {
+      existing.models[aliasIdx].id = remoteBuiltin.id;
+      existing.models[aliasIdx].emulatedTools = remoteBuiltin.emulatedTools;
+      existing.models[aliasIdx].supportsTools = remoteBuiltin.supportsTools;
+    } else {
+      existing.models.push(remoteBuiltin);
+    }
     return;
   }
-  if (remoteBuiltin) {
-    existing.models[mi].emulatedTools = remoteBuiltin.emulatedTools;
-    existing.models[mi].supportsTools = remoteBuiltin.supportsTools;
-  }
+  existing.models[mi].emulatedTools = remoteBuiltin.emulatedTools;
+  existing.models[mi].supportsTools = remoteBuiltin.supportsTools;
 }
 
 function removeSearchAIProviderDraft() {
@@ -2085,7 +2095,7 @@ function renderSearchAI() {
   }
   const emulate = $('#searchai-emulate-tools');
   if (emulate && document.activeElement !== emulate) {
-    const tools = prov?.models?.[0]?.emulatedTools;
+    const tools = searchAIBuiltinModel(prov)?.emulatedTools;
     emulate.checked = configured ? Array.isArray(tools) && tools.length > 0 : emulate.checked;
   }
 

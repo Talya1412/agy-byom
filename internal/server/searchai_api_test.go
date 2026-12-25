@@ -214,6 +214,51 @@ func TestSearchAIConfigureRestoresBuiltinModel(t *testing.T) {
 	t.Fatal("search provider missing after reconfigure")
 }
 
+func TestSearchAIConfigureRepairsDefaultAliasCollision(t *testing.T) {
+	srv, ts := newSearchAITestServer(t)
+
+	resp, err := ts.Client().Post(ts.URL+"/api/v1/search-ai/configure", "application/json", strings.NewReader(`{"cdpUrl":"http://127.0.0.1:9333"}`))
+	if err != nil {
+		t.Fatalf("initial configure POST: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("initial configure status = %d", resp.StatusCode)
+	}
+
+	cfg := srv.store.Get()
+	for i := range cfg.Providers {
+		if cfg.Providers[i].ID == searchai.ProviderID {
+			cfg.Providers[i].Models[0].ID = "edited-upstream-id"
+			break
+		}
+	}
+	if err := srv.store.Save(cfg); err != nil {
+		t.Fatalf("save edited upstream id: %v", err)
+	}
+
+	resp, err = ts.Client().Post(ts.URL+"/api/v1/search-ai/configure", "application/json", strings.NewReader(`{"cdpUrl":"http://127.0.0.1:9444"}`))
+	if err != nil {
+		t.Fatalf("reconfigure POST: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reconfigure status = %d: %s", resp.StatusCode, body)
+	}
+
+	for _, p := range srv.store.Get().Providers {
+		if p.ID != searchai.ProviderID {
+			continue
+		}
+		if len(p.Models) != 1 || p.Models[0].ID != searchai.ModelID || p.Models[0].Alias != searchai.ModelAlias {
+			t.Fatalf("default-alias model not repaired in place: %+v", p.Models)
+		}
+		return
+	}
+	t.Fatal("search provider missing after reconfigure")
+}
+
 func TestSearchAIConfigureRejectsInvalidCDPURL(t *testing.T) {
 	_, ts := newSearchAITestServer(t)
 	for _, bad := range []string{"https://127.0.0.1:9222", "http://example.com:9222", "http://127.0.0.1"} {
