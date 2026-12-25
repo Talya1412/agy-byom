@@ -239,6 +239,15 @@ func isMaskedInput(v string) bool {
 	return v == "" || strings.Contains(v, "••••") || v == "[REDACTED]"
 }
 
+func searchAIVariantForModel(prov config.ProviderConfig, modelID string) string {
+	for _, model := range prov.Models {
+		if strings.EqualFold(model.ID, modelID) || strings.EqualFold(model.Alias, modelID) {
+			return searchai.VariantForModelConfig(model)
+		}
+	}
+	return searchai.VariantForModelConfig(config.ModelConfig{ID: modelID})
+}
+
 func resolveActionProvider(cfg config.Config, req providerActionReq) (config.ProviderConfig, string, error) {
 	var saved *config.ProviderConfig
 	for i := range cfg.Providers {
@@ -641,7 +650,7 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 
 	if isSearchAIProvider(prov) {
 		start := time.Now()
-		oResp, serr := s.searchAI.Complete(ctx, prov.BaseURL, modelID, []protocol.OpenAIMessage{{
+		oResp, serr := s.searchAI.Complete(ctx, prov.BaseURL, modelID, searchAIVariantForModel(prov, modelID), []protocol.OpenAIMessage{{
 			Role:    "user",
 			Content: "Reply with exactly: OK",
 		}})
@@ -932,7 +941,7 @@ func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
 		if len(tOpts.Model.EmulatedTools) == 0 {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok": false, "toolCalled": false, "providerId": prov.ID, "modelId": modelID,
-				"error": "Browser Bridge tool emulation is disabled; enable read-only emulated tools first",
+				"error": "Browser Bridge tool emulation is disabled; enable Antigravity tool emulation first",
 			})
 			return
 		}
@@ -958,23 +967,25 @@ func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
 		}
 		bridge := protocol.PrepareTextTools(oReq, gReq, tOpts.Model.EmulatedTools)
 		start := time.Now()
-		oResp, serr := s.searchAI.Complete(ctx, prov.BaseURL, modelID, oReq.Messages, bridge.ProtectedSystemBytes())
+		oResp, serr := s.completeSearchAIWithTools(ctx, prov.BaseURL, modelID, searchAIVariantForModel(prov, modelID), oReq.Messages, bridge)
 		latencyMs := time.Since(start).Milliseconds()
 		toolCalled, toolName := false, ""
 		errMsg := ""
 		if serr != nil {
 			errMsg = serr.Error()
-		} else if derr := bridge.Decode(oResp); derr != nil {
-			errMsg = derr.Error()
 		} else if len(oResp.Choices) > 0 && oResp.Choices[0].Message != nil && len(oResp.Choices[0].Message.ToolCalls) > 0 {
 			toolCalled = true
 			toolName = oResp.Choices[0].Message.ToolCalls[0].Function.Name
 		} else {
 			errMsg = "Browser Bridge answered but did not emit a read_file tool request"
 		}
+		reply := ""
+		if oResp != nil && len(oResp.Choices) > 0 && oResp.Choices[0].Message != nil {
+			reply = oResp.Choices[0].Message.Content
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": toolCalled, "toolCalled": toolCalled, "toolName": toolName,
-			"providerId": prov.ID, "modelId": modelID, "latencyMs": latencyMs, "error": errMsg,
+			"providerId": prov.ID, "modelId": modelID, "latencyMs": latencyMs, "error": errMsg, "reply": reply,
 		})
 		return
 	}
@@ -1550,10 +1561,9 @@ func (s *Server) handleSearchAIConfigure(w http.ResponseWriter, r *http.Request)
 	}
 	var emulated []string
 	if emulate {
-		emulated = []string{"read_file", "list_directory"}
+		emulated = []string{"*"}
 	}
 	prov := searchai.BuildProviderConfig(cdpURL, emulated)
-	defaultModel := prov.Models[0]
 
 	cfg := s.store.Get()
 	replaced := false
@@ -1565,35 +1575,7 @@ func (s *Server) handleSearchAIConfigure(w http.ResponseWriter, r *http.Request)
 				prov.Name = existing.Name
 			}
 			if len(existing.Models) > 0 {
-				prov.Models = existing.Models
-				modelIdx := -1
-				for j := range prov.Models {
-					if prov.Models[j].ID == searchai.ModelID {
-						modelIdx = j
-						break
-					}
-				}
-				if modelIdx < 0 {
-					for j := range prov.Models {
-						if prov.Models[j].Alias == searchai.ModelAlias {
-							modelIdx = j
-							break
-						}
-					}
-				}
-				if modelIdx >= 0 {
-					prov.Models[modelIdx].EmulatedTools = append([]string(nil), emulated...)
-					prov.Models[modelIdx].SupportsTools = len(emulated) > 0
-					// The browser bridge has no thinking-effort control; advertising
-					// reasoning variants makes Antigravity offer levels it cannot honor.
-					prov.Models[modelIdx].Reasoning = false
-					prov.Models[modelIdx].Thinking = config.ThinkingConfig{}
-					if prov.Models[modelIdx].ContextWindow == searchai.LegacyContextWindow {
-						prov.Models[modelIdx].ContextWindow = searchai.CatalogContextWindow
-					}
-				} else {
-					prov.Models = append(prov.Models, defaultModel)
-				}
+				prov.Models = searchai.MergeModelCatalog(existing.Models, emulated)
 			}
 			cfg.Providers[i] = prov
 			replaced = true

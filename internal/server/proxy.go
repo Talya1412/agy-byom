@@ -255,6 +255,46 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 
 var errStreamCommitted = errors.New("stream already committed to client")
 
+// completeSearchAIWithTools decodes text-emulated tool requests. Browser models
+// occasionally ignore the mandatory JSON contract even when they understand it;
+// retry once with the refusal visible in the transcript before surfacing a 502.
+func (s *Server) completeSearchAIWithTools(ctx context.Context, baseURL, modelID, variant string, messages []protocol.OpenAIMessage, bridge *protocol.TextTools) (*protocol.OpenAIResponse, error) {
+	if bridge == nil {
+		return s.searchAI.Complete(ctx, baseURL, modelID, variant, messages, 0)
+	}
+	if !bridge.Required() {
+		resp, err := s.searchAI.Complete(ctx, baseURL, modelID, variant, messages, bridge.ProtectedSystemBytes())
+		if err != nil {
+			return nil, err
+		}
+		return resp, bridge.Decode(resp)
+	}
+	original := append([]protocol.OpenAIMessage(nil), messages...)
+	current := original
+	for attempt := 0; attempt < 2; attempt++ {
+		resp, err := s.searchAI.Complete(ctx, baseURL, modelID, variant, current, bridge.ProtectedSystemBytes())
+		if err != nil {
+			return nil, err
+		}
+		decodeErr := bridge.Decode(resp)
+		if decodeErr == nil {
+			return resp, nil
+		}
+		if attempt == 1 {
+			return resp, decodeErr
+		}
+		current = append([]protocol.OpenAIMessage(nil), original...)
+		if len(resp.Choices) > 0 && resp.Choices[0].Message != nil && strings.TrimSpace(resp.Choices[0].Message.Content) != "" {
+			current = append(current, protocol.OpenAIMessage{Role: "assistant", Content: resp.Choices[0].Message.Content})
+		}
+		current = append(current, protocol.OpenAIMessage{
+			Role:    "user",
+			Content: "The previous answer was not a valid tool request. Return exactly one tool request JSON object in the required format, with no markdown or explanation.",
+		})
+	}
+	return nil, errors.New("unreachable search-ai tool retry state")
+}
+
 // isAccountPoolCooldown reports whether a ChatGPT account-pool failure is an
 // account cooldown (pool exhausted, or every account 429/usage-limited) rather
 // than a provider fault. The account pool already tracks per-account cooldown
@@ -630,12 +670,9 @@ func (s *Server) executeOpenAITarget(
 	bridge := protocol.PrepareTextTools(oReq, gReq, target.Model.EmulatedTools)
 	if isSearchAIProvider(target.Provider) {
 		reqStart := time.Now()
-		oResp, err := s.searchAI.Complete(ctx, target.Provider.BaseURL, target.Model.ID, oReq.Messages, bridge.ProtectedSystemBytes())
+		oResp, err := s.completeSearchAIWithTools(ctx, target.Provider.BaseURL, target.Model.ID, searchai.VariantForModelConfig(target.Model), oReq.Messages, bridge)
 		ttft := time.Since(reqStart).Milliseconds()
 		if err != nil {
-			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
-		}
-		if err := bridge.Decode(oResp); err != nil {
 			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
 		}
 		gResp, usage := protocol.OpenAIUnaryToGemini(oResp, target.Ref, protocol.NewToolResponseContext(gReq))

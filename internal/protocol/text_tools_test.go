@@ -42,6 +42,37 @@ func TestTextToolsDecodeValidCall(t *testing.T) {
 	}
 }
 
+func TestTextToolsWildcardNestedSchemaAndCodeFence(t *testing.T) {
+	req := OpenAIRequest{
+		Tools: []OpenAITool{
+			{Function: OpenAIFunction{Name: "read_file", Description: "Read a file.", Parameters: map[string]any{
+				"required":   []any{"path"},
+				"properties": map[string]any{"path": map[string]any{"type": "STRING"}},
+			}}},
+			{Function: OpenAIFunction{Name: "write_file", Description: "Write a file.", Parameters: map[string]any{
+				"required": []any{"path", "edit"},
+				"properties": map[string]any{
+					"path": map[string]any{"type": "string"},
+					"edit": map[string]any{"type": "object", "required": []any{"content"}, "properties": map[string]any{"content": map[string]any{"type": "string"}, "append": map[string]any{"type": "boolean"}}},
+				},
+			}}},
+		},
+		Messages: []OpenAIMessage{{Role: "user", Content: "write it"}},
+	}
+	b := PrepareTextTools(&req, &GeminiRequest{}, []string{"*"})
+	b.marker = "token"
+	if !strings.Contains(b.instruction, "- write_file(") || !strings.Contains(b.instruction, "edit:{append:boolean,content:string}") {
+		t.Fatalf("compact nested tool schema missing: %s", b.instruction)
+	}
+	m := &OpenAIRespMsg{Content: "```json\n{\"call\":\"token\",\"name\":\"write_file\",\"arguments\":{\"path\":\"a.txt\",\"edit\":{\"content\":\"hello\",\"append\":false}}}\n```"}
+	if err := b.Decode(&OpenAIResponse{Choices: []OpenAIChoice{{FinishReason: "stop", Message: m}}}); err != nil {
+		t.Fatalf("Decode nested fenced call: %v", err)
+	}
+	if len(m.ToolCalls) != 1 || m.ToolCalls[0].Function.Name != "write_file" {
+		t.Fatalf("unexpected nested tool call: %+v", m.ToolCalls)
+	}
+}
+
 func TestTextToolsRestrictions(t *testing.T) {
 	for _, tc := range []struct {
 		text   string

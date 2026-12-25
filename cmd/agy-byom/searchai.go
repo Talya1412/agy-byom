@@ -35,7 +35,7 @@ func cmdSearchAI(args []string) error {
 	fs := flag.NewFlagSet("search-ai", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "Path to config.json vault")
 	cdpURLFlag := fs.String("cdp-url", "", "Loopback Chrome CDP URL (default http://127.0.0.1:9222)")
-	emulateTools := fs.Bool("emulate-tools", true, "Emulate read-only tools (read_file, list_directory)")
+	emulateTools := fs.Bool("emulate-tools", true, "Emulate Antigravity tools through the Browser Bridge")
 	headless := fs.Bool("headless", false, "Launch dedicated Chrome in headless mode (only if Google supports AI Mode there)")
 	syncFlag := fs.Bool("sync", false, "Apply Antigravity sync after saving")
 	jsonOut := fs.Bool("json", false, "Emit JSON output")
@@ -62,7 +62,7 @@ func cmdSearchAI(args []string) error {
 		}
 		var emulated []string
 		if *emulateTools {
-			emulated = []string{"read_file", "list_directory"}
+			emulated = []string{"*"}
 		}
 		prov := searchai.BuildProviderConfig(cdpURL, emulated)
 		cfg := store.Get()

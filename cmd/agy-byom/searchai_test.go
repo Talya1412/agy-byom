@@ -48,8 +48,8 @@ func TestSearchAIAddAndRemove(t *testing.T) {
 	if found.BaseURL != "http://127.0.0.1:9333" {
 		t.Fatalf("BaseURL = %q, want http://127.0.0.1:9333", found.BaseURL)
 	}
-	if len(found.Models) != 1 || len(found.Models[0].EmulatedTools) != 0 || found.Models[0].SupportsTools {
-		t.Fatalf("expected 1 model with no emulated tools, got %+v", found.Models)
+	if len(found.Models) != 4 || len(found.Models[0].EmulatedTools) != 0 || found.Models[0].SupportsTools {
+		t.Fatalf("expected 4 variant models with no emulated tools, got %+v", found.Models)
 	}
 
 	_, _ = captureSyncCommandOutput(t, func() error {
@@ -66,7 +66,7 @@ func TestSearchAIAddAndRemove(t *testing.T) {
 	}
 }
 
-func TestSearchAIAddDefaultEmulatesReadOnlyTools(t *testing.T) {
+func TestSearchAIAddDefaultEmulatesAntigravityTools(t *testing.T) {
 	home := t.TempDir()
 	isolateSyncCommandEnvironment(t, home)
 	cfgPath := filepath.Join(home, "config.json")
@@ -86,7 +86,7 @@ func TestSearchAIAddDefaultEmulatesReadOnlyTools(t *testing.T) {
 		if !p.Models[0].SupportsTools {
 			t.Fatalf("SupportsTools = false with emulation enabled")
 		}
-		if got != "read_file,list_directory" {
+		if got != "*" {
 			t.Fatalf("EmulatedTools = %q", got)
 		}
 		return

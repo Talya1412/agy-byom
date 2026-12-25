@@ -288,6 +288,9 @@ func TestClientCompleteThroughFakeCDP(t *testing.T) {
 				ID        int64  `json:"id"`
 				SessionID string `json:"sessionId"`
 				Method    string `json:"method"`
+				Params    struct {
+					Expression string `json:"expression"`
+				} `json:"params"`
 			}
 			if json.Unmarshal(data, &req) != nil || req.ID == 0 {
 				continue
@@ -301,11 +304,20 @@ func TestClientCompleteThroughFakeCDP(t *testing.T) {
 			case "Target.closeTarget":
 				result = map[string]any{}
 			case "Runtime.evaluate":
-				result = map[string]any{"result": map[string]any{"value": map[string]any{
+				value := map[string]any{
 					"blocked": false, "text": "4", "complete": true,
 					"url": "https://www.google.com/search?udm=50", "title": "Google Search",
 					"readyState": "complete", "mainLen": 20,
-				}}}
+				}
+				switch {
+				case strings.Contains(req.Params.Expression, "ready: Boolean(ta)"):
+					value = map[string]any{"blocked": false, "ready": true}
+				case strings.Contains(req.Params.Expression, "AI Mode model menu not found"):
+					value = map[string]any{"ok": true, "selected": "Hydrogen"}
+				case strings.Contains(req.Params.Expression, "AI Mode input not found"):
+					value = map[string]any{"ok": true, "method": "click"}
+				}
+				result = map[string]any{"result": map[string]any{"value": value}}
 			default:
 				result = map[string]any{}
 			}
@@ -319,7 +331,7 @@ func TestClientCompleteThroughFakeCDP(t *testing.T) {
 	client := NewClient()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	resp, err := client.Complete(ctx, srv.URL, "google-search-ai-mode", []protocol.OpenAIMessage{{Role: "user", Content: "What is 2+2?"}})
+	resp, err := client.Complete(ctx, srv.URL, "google-search-ai-mode", VariantHydrogen, []protocol.OpenAIMessage{{Role: "user", Content: "What is 2+2?"}})
 	client.mu.Lock()
 	client.resetSessionLocked()
 	client.mu.Unlock()

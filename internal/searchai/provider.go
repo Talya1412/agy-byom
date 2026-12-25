@@ -16,6 +16,11 @@ const (
 	ModelAlias   = "google-search-ai"
 	DefaultCDP   = "http://127.0.0.1:9222"
 
+	VariantHydrogen = "Hydrogen"
+	VariantHelium   = "Helium"
+	VariantNeon     = "Neon"
+	VariantCarbon   = "Carbon"
+
 	// CatalogContextWindow is deliberately much larger than the browser prompt
 	// budget. Antigravity refuses to serialize agent trajectories for small
 	// catalog windows before the bridge gets a chance to compact the prompt.
@@ -57,6 +62,107 @@ func ResolveCDPURL(cfg config.Config, override string) (string, error) {
 	return DefaultCDP, nil
 }
 
+func defaultModelConfig(variant, suffix, aliasSuffix string, emulated []string) config.ModelConfig {
+	id := ModelID
+	alias := ModelAlias
+	if suffix != "" {
+		id += "-" + suffix
+		alias += "-" + aliasSuffix
+	}
+	return config.ModelConfig{
+		EmulatedTools: append([]string(nil), emulated...),
+		ID:            id,
+		Alias:         alias,
+		Name:          ProviderName + " " + variant,
+		Enabled:       true,
+		Inputs:        []string{"text"},
+		ContextWindow: CatalogContextWindow,
+		MaxTokens:     8192,
+		DefaultMaxOut: 4096,
+		SupportsTools: len(emulated) > 0,
+	}
+}
+
+func DefaultModelConfigs(emulated []string) []config.ModelConfig {
+	return []config.ModelConfig{
+		defaultModelConfig(VariantHydrogen, "", "", emulated),
+		defaultModelConfig(VariantHelium, "helium", "helium", emulated),
+		defaultModelConfig(VariantNeon, "neon", "neon", emulated),
+		defaultModelConfig(VariantCarbon, "carbon", "carbon", emulated),
+	}
+}
+
+func NormalizeVariant(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "helium":
+		return VariantHelium
+	case "neon":
+		return VariantNeon
+	case "carbon":
+		return VariantCarbon
+	default:
+		return VariantHydrogen
+	}
+}
+
+func VariantForModelConfig(model config.ModelConfig) string {
+	text := strings.ToLower(model.ID + " " + model.Alias + " " + model.Name)
+	for _, variant := range []string{VariantCarbon, VariantNeon, VariantHelium} {
+		if strings.Contains(text, strings.ToLower(variant)) {
+			return variant
+		}
+	}
+	return VariantHydrogen
+}
+
+func normalizeModel(model *config.ModelConfig, emulated []string) {
+	model.EmulatedTools = append([]string(nil), emulated...)
+	model.SupportsTools = len(emulated) > 0
+	// The browser bridge has no thinking-effort control; advertising reasoning
+	// variants makes Antigravity offer levels it cannot honor.
+	model.Reasoning = false
+	model.Thinking = config.ThinkingConfig{}
+	if model.ContextWindow == 0 || model.ContextWindow == LegacyContextWindow {
+		model.ContextWindow = CatalogContextWindow
+	}
+	if len(model.Inputs) == 0 {
+		model.Inputs = []string{"text"}
+	}
+	if model.MaxTokens == 0 {
+		model.MaxTokens = 8192
+	}
+	if model.DefaultMaxOut == 0 {
+		model.DefaultMaxOut = 4096
+	}
+}
+
+func MergeModelCatalog(existing []config.ModelConfig, emulated []string) []config.ModelConfig {
+	out := append([]config.ModelConfig(nil), existing...)
+	for _, def := range DefaultModelConfigs(emulated) {
+		idx := -1
+		for i := range out {
+			if strings.EqualFold(out[i].ID, def.ID) {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			for i := range out {
+				if strings.EqualFold(out[i].Alias, def.Alias) {
+					idx = i
+					break
+				}
+			}
+		}
+		if idx < 0 {
+			out = append(out, def)
+			continue
+		}
+		normalizeModel(&out[idx], emulated)
+	}
+	return out
+}
+
 func BuildProviderConfig(cdpURL string, emulated []string) config.ProviderConfig {
 	return config.ProviderConfig{
 		ID:       ProviderID,
@@ -66,17 +172,6 @@ func BuildProviderConfig(cdpURL string, emulated []string) config.ProviderConfig
 		BaseURL:  cdpURL,
 		AuthType: "none",
 		Source:   "manual",
-		Models: []config.ModelConfig{{
-			EmulatedTools: emulated,
-			ID:            ModelID,
-			Alias:         ModelAlias,
-			Name:          ProviderName,
-			Enabled:       true,
-			Inputs:        []string{"text"},
-			ContextWindow: CatalogContextWindow,
-			MaxTokens:     8192,
-			DefaultMaxOut: 4096,
-			SupportsTools: len(emulated) > 0,
-		}},
+		Models:   DefaultModelConfigs(emulated),
 	}
 }

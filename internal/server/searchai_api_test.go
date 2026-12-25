@@ -54,8 +54,13 @@ func TestSearchAIConfigureStatusAndRemove(t *testing.T) {
 	if found.BaseURL != "http://127.0.0.1:9333" || found.AuthType != "none" || found.API != "openai-compatible" {
 		t.Fatalf("unexpected provider: %+v", found)
 	}
-	if len(found.Models) != 1 || len(found.Models[0].EmulatedTools) != 0 || found.Models[0].SupportsTools {
+	if len(found.Models) != 4 || len(found.Models[0].EmulatedTools) != 0 || found.Models[0].SupportsTools {
 		t.Fatalf("unexpected models: %+v", found.Models)
+	}
+	for i, suffix := range []string{"", "-helium", "-neon", "-carbon"} {
+		if found.Models[i].ID != searchai.ModelID+suffix {
+			t.Fatalf("variant model %d = %q, want %q: %+v", i, found.Models[i].ID, searchai.ModelID+suffix, found.Models)
+		}
 	}
 
 	statusResp, err := ts.Client().Get(ts.URL + "/api/v1/search-ai/status")
@@ -153,14 +158,14 @@ func TestSearchAIConfigurePreservesExistingModelChoices(t *testing.T) {
 		if p.BaseURL != "http://127.0.0.1:9444" || p.Name != "Custom Search" {
 			t.Fatalf("provider customization not preserved: %+v", p)
 		}
-		if len(p.Models) != 1 {
+		if len(p.Models) != 4 {
 			t.Fatalf("unexpected models: %+v", p.Models)
 		}
 		m := p.Models[0]
 		if m.Enabled || m.Alias != "custom-search-alias" || m.ContextWindow != 12345 {
 			t.Fatalf("model customization not preserved: %+v", m)
 		}
-		if len(m.EmulatedTools) != 2 || !m.SupportsTools {
+		if len(m.EmulatedTools) != 1 || m.EmulatedTools[0] != "*" || !m.SupportsTools {
 			t.Fatalf("emulated tools not updated: %+v", m)
 		}
 		return
@@ -206,8 +211,17 @@ func TestSearchAIConfigureRestoresBuiltinModel(t *testing.T) {
 		if p.ID != searchai.ProviderID {
 			continue
 		}
-		if len(p.Models) != 2 || p.Models[0].ID != "custom-search-model" || p.Models[1].ID != searchai.ModelID {
-			t.Fatalf("built-in model not restored without replacing custom model: %+v", p.Models)
+		if len(p.Models) != 5 || p.Models[0].ID != "custom-search-model" {
+			t.Fatalf("custom model not preserved while restoring catalog: %+v", p.Models)
+		}
+		foundBuiltin := false
+		for _, model := range p.Models[1:] {
+			if model.ID == searchai.ModelID {
+				foundBuiltin = true
+			}
+		}
+		if !foundBuiltin {
+			t.Fatalf("built-in hydrogen model not restored: %+v", p.Models)
 		}
 		return
 	}
@@ -256,7 +270,7 @@ func TestSearchAIConfigurePreservesDefaultAliasModelID(t *testing.T) {
 		if p.ID != searchai.ProviderID {
 			continue
 		}
-		if len(p.Models) != 1 || p.Models[0].ID != "edited-upstream-id" || p.Models[0].Alias != searchai.ModelAlias {
+		if len(p.Models) != 4 || p.Models[0].ID != "edited-upstream-id" || p.Models[0].Alias != searchai.ModelAlias {
 			t.Fatalf("default-alias model not updated in place: %+v", p.Models)
 		}
 		return

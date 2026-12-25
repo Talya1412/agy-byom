@@ -1541,15 +1541,15 @@
         <div class="ch">
           <span class="ch-title">Google Search AI Mode <span class="badge b-gray" id="searchai-badge">not added</span></span>
         </div>
-        <div class="mut" style="margin-bottom:8px;">Use Google Search AI Mode through an isolated Chrome profile and a loopback CDP Browser Bridge. Sign in to Google once in that profile; no Google OAuth tokens are read by agy-byom.</div>
+        <div class="mut" style="margin-bottom:8px;">Use Google Search AI Mode (Hydrogen, Helium, Neon, Carbon) through an isolated Chrome profile and a loopback CDP Browser Bridge. Sign in to Google once in that profile; no Google OAuth tokens are read by agy-byom.</div>
         <div class="grid-2" style="margin-bottom:8px;">
           <div class="field">
             <label for="searchai-cdp-url">Chrome Remote Debugging URL</label>
             <input type="text" id="searchai-cdp-url" placeholder="http://127.0.0.1:9222" />
           </div>
           <div class="toggle-row" style="margin-top:20px;">
-            <div><div class="toggle-label">Read-only emulated tools</div><div class="mut">Allow text-mode read_file and list_directory requests.</div></div>
-            <label class="switch"><input type="checkbox" id="searchai-emulate-tools" checked aria-label="Emulate read-only tools" /><span class="switch-track" aria-hidden="true"></span></label>
+            <div><div class="toggle-label">Antigravity tool emulation</div><div class="mut">Allow the browser model to request Antigravity tools through native-looking tool calls.</div></div>
+            <label class="switch"><input type="checkbox" id="searchai-emulate-tools" checked aria-label="Emulate Antigravity tools" /><span class="switch-track" aria-hidden="true"></span></label>
           </div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
@@ -1563,7 +1563,7 @@
           <button type="button" class="btn btn-sm hidden" id="btn-searchai-test-tools">Test tools</button>
         </div>
         <div class="mut" id="searchai-status">Add the model to the picker, launch Chrome, then sign in to Google once in the dedicated profile.</div>
-        <div class="mut" style="margin-top:6px;">Security & privacy: prompts (including emulated file reads) are sent to Google Search in this profile and may be saved in Google history. Keep Remote Debugging enabled only while testing; Browser Bridge does not bypass anti-bot or CAPTCHA checks.</div>
+        <div class="mut" style="margin-top:6px;">Security & privacy: prompts and tool results (including files or command output the model requests) are sent to Google Search in this profile and may be saved in Google history. Tool execution remains controlled by Antigravity; Browser Bridge does not bypass anti-bot or CAPTCHA checks.</div>
       </div>
 
       <div class="card">
@@ -2055,20 +2055,22 @@ function mergeSearchAIProviderDraft(prov) {
     existing.models = prov.models || [];
     return;
   }
-  const remoteBuiltin = searchAIBuiltinModel(prov);
-  if (!remoteBuiltin) return;
-  let mi = existing.models.findIndex((m) => m.id === remoteBuiltin.id);
-  if (mi < 0) mi = existing.models.findIndex((m) => m.alias === 'google-search-ai');
-  if (mi < 0) {
-    existing.models.push(remoteBuiltin);
-    return;
-  }
-  existing.models[mi].emulatedTools = remoteBuiltin.emulatedTools;
-  existing.models[mi].supportsTools = remoteBuiltin.supportsTools;
-  existing.models[mi].reasoning = remoteBuiltin.reasoning;
-  existing.models[mi].thinking = remoteBuiltin.thinking;
-  if (existing.models[mi].contextWindow === 32000) {
-    existing.models[mi].contextWindow = remoteBuiltin.contextWindow;
+  for (const remoteModel of prov.models || []) {
+    let mi = existing.models.findIndex((m) => m.id === remoteModel.id);
+    if (mi < 0) mi = existing.models.findIndex((m) => m.alias === remoteModel.alias);
+    if (mi < 0) {
+      existing.models.push(remoteModel);
+      continue;
+    }
+    const model = existing.models[mi];
+    model.emulatedTools = remoteModel.emulatedTools;
+    model.supportsTools = remoteModel.supportsTools;
+    model.reasoning = remoteModel.reasoning;
+    model.thinking = remoteModel.thinking;
+    if (!model.contextWindow || model.contextWindow === 32000) model.contextWindow = remoteModel.contextWindow;
+    if (!Array.isArray(model.inputs) || !model.inputs.length) model.inputs = remoteModel.inputs;
+    if (!model.maxTokens) model.maxTokens = remoteModel.maxTokens;
+    if (!model.defaultMaxOut) model.defaultMaxOut = remoteModel.defaultMaxOut;
   }
 }
 

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -13,7 +12,9 @@ import (
 	"agy-byom/internal/protocol"
 )
 
-const maxPromptChars = 12000
+// Google AI Mode's textarea is limited to 30000 characters. Keep a safety
+// margin while preserving enough room for Antigravity instructions and tool signatures.
+const maxPromptChars = 24000
 
 // Client drives Google Search AI Mode in a background Chrome tab via a
 // persistent browser-level CDP WebSocket session.
@@ -240,7 +241,8 @@ func extractOpenAIMessageText(content any) string {
 	}
 }
 
-func (c *Client) Complete(ctx context.Context, cdpBaseURL, modelID string, messages []protocol.OpenAIMessage, protectedSystemBytes ...int) (*protocol.OpenAIResponse, error) {
+func (c *Client) Complete(ctx context.Context, cdpBaseURL, modelID, variant string, messages []protocol.OpenAIMessage, protectedSystemBytes ...int) (*protocol.OpenAIResponse, error) {
+	variant = NormalizeVariant(variant)
 	prompt := FormatPrompt(messages, protectedSystemBytes...)
 	if strings.TrimSpace(prompt) == "" {
 		return nil, errors.New("empty prompt for Google Search AI Mode")
@@ -262,12 +264,9 @@ func (c *Client) Complete(ctx context.Context, cdpBaseURL, modelID string, messa
 		return nil, err
 	}
 
-	escaped := url.QueryEscape(prompt)
-	directQuery := len(escaped) <= 1800
-	targetURL := "https://www.google.com/search?udm=50&q=."
-	if directQuery {
-		targetURL = "https://www.google.com/search?udm=50&q=" + escaped
-	}
+	// Never use a query-string submission: the model variant must be selected
+	// before the prompt is submitted, and pre-filling q= would race that choice.
+	targetURL := "https://www.google.com/search?udm=50"
 
 	createRes, err := cdp.call(ctx, "", "Target.createTarget", map[string]any{
 		"url":        targetURL,
@@ -321,20 +320,24 @@ func (c *Client) Complete(ctx context.Context, cdpBaseURL, modelID string, messa
 	}
 	sid := attachOut.SessionID
 
-	if !directQuery {
-		// Wait up to 12s for AI Mode textarea to be ready (or detect CAPTCHA/gate).
-		if err := c.waitForInput(ctx, cdp, sid); err != nil {
-			if strings.Contains(err.Error(), "cdp recv") || strings.Contains(err.Error(), "cdp send") {
-				c.resetSessionLocked()
-			}
-			return nil, err
+	// Wait up to 12s for AI Mode textarea to be ready (or detect CAPTCHA/gate).
+	if err := c.waitForInput(ctx, cdp, sid); err != nil {
+		if strings.Contains(err.Error(), "cdp recv") || strings.Contains(err.Error(), "cdp send") {
+			c.resetSessionLocked()
 		}
-		if err := c.submitPrompt(ctx, cdp, sid, prompt); err != nil {
-			if strings.Contains(err.Error(), "cdp recv") || strings.Contains(err.Error(), "cdp send") {
-				c.resetSessionLocked()
-			}
-			return nil, err
+		return nil, err
+	}
+	if err := c.selectVariant(ctx, cdp, sid, variant); err != nil {
+		if strings.Contains(err.Error(), "cdp recv") || strings.Contains(err.Error(), "cdp send") {
+			c.resetSessionLocked()
 		}
+		return nil, err
+	}
+	if err := c.submitPrompt(ctx, cdp, sid, prompt); err != nil {
+		if strings.Contains(err.Error(), "cdp recv") || strings.Contains(err.Error(), "cdp send") {
+			c.resetSessionLocked()
+		}
+		return nil, err
 	}
 
 	replyText, err := c.waitForResponse(ctx, cdp, sid)
@@ -363,6 +366,7 @@ func (c *Client) evalJSON(ctx context.Context, cdp *cdpSession, sid, expr string
 	raw, err := cdp.call(ctx, sid, "Runtime.evaluate", map[string]any{
 		"expression":    expr,
 		"returnByValue": true,
+		"awaitPromise":  true,
 	})
 	if err != nil {
 		return err
@@ -452,6 +456,67 @@ func (c *Client) submitPrompt(ctx context.Context, cdp *cdpSession, sid, prompt 
 		ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
 		return { ok: true, method: 'enter' };
 	})()`, string(encodedPrompt))
+
+	var res struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := c.evalJSON(ctx, cdp, sid, expr, &res); err != nil {
+		return err
+	}
+	if !res.OK {
+		return errors.New(res.Error)
+	}
+	return nil
+}
+
+func (c *Client) selectVariant(ctx context.Context, cdp *cdpSession, sid, variant string) error {
+	encodedVariant, err := json.Marshal(NormalizeVariant(variant))
+	if err != nil {
+		return err
+	}
+	expr := fmt.Sprintf(`(async () => {
+		const wanted = %s;
+		const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+		const label = (el) => ((el.getAttribute('aria-label') || el.innerText || '').trim());
+		const items = () => Array.from(document.querySelectorAll('button[role="menuitemradio"]'));
+		const isWanted = (el) => label(el).toLowerCase() === wanted.toLowerCase();
+		const selected = () => items().find(el => isWanted(el) && (el.getAttribute('aria-checked') === 'true' || el.className.includes('Jais6b')));
+		const openerButton = () => {
+			const buttons = Array.from(document.querySelectorAll('button[aria-haspopup="menu"]'));
+			return buttons.find(b => /file|tool|model|tệp|công cụ|mô hình/i.test((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || ''))) || buttons[0] || null;
+		};
+		const openMenu = async () => {
+			if (items().length > 0) return true;
+			const opener = openerButton();
+			if (!opener) return false;
+			opener.click();
+			await sleep(500);
+			return items().length > 0;
+		};
+		if (!(await openMenu())) return { ok: false, error: 'AI Mode model menu not found' };
+		let current = selected();
+		if (current) {
+			document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+			return { ok: true, selected: wanted, already: true };
+		}
+		const item = items().find(isWanted);
+		if (!item) return { ok: false, error: 'AI Mode model variant not found: ' + wanted };
+		item.click();
+		await sleep(650);
+		if (items().length === 0) {
+			const opener = openerButton();
+			if (opener) {
+				opener.click();
+				await sleep(450);
+			}
+		}
+		if (!selected()) return { ok: false, error: 'AI Mode model variant did not become selected: ' + wanted };
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+		const ta = document.querySelector('[role="main"] textarea, main textarea, textarea.ITIRGe, textarea');
+		if (ta) ta.focus();
+		return { ok: true, selected: wanted };
+	})()`, string(encodedVariant))
 
 	var res struct {
 		OK    bool   `json:"ok"`
