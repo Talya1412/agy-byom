@@ -84,6 +84,9 @@ func TestResolveBrowserWSURL(t *testing.T) {
 
 func TestLoopbackWSClientEcho(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := r.Header.Get("Origin"); origin != "" {
+			t.Errorf("unexpected websocket Origin header %q", origin)
+		}
 		key := r.Header.Get("Sec-WebSocket-Key")
 		h := sha1.Sum([]byte(key + wsGUID))
 		accept := base64.StdEncoding.EncodeToString(h[:])

@@ -65,8 +65,8 @@ func dialLoopbackWS(ctx context.Context, rawURL string) (*wsConn, error) {
 	}
 
 	req := fmt.Sprintf(
-		"GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nOrigin: http://127.0.0.1:%s\r\n\r\n",
-		path, u.Host, secKey, u.Port(),
+		"GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
+		path, u.Host, secKey,
 	)
 	if _, err := io.WriteString(conn, req); err != nil {
 		_ = conn.Close()
