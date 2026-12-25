@@ -270,6 +270,13 @@ func (s *Server) completeSearchAIWithTools(ctx context.Context, baseURL, modelID
 		return resp, bridge.Decode(resp)
 	}
 	original := append([]protocol.OpenAIMessage(nil), messages...)
+	originalRequest := ""
+	for i := len(original) - 1; i >= 0; i-- {
+		if strings.EqualFold(strings.TrimSpace(original[i].Role), "user") {
+			originalRequest = searchai.ExtractOpenAIMessageText(original[i].Content)
+			break
+		}
+	}
 	current := original
 	for attempt := 0; attempt < 2; attempt++ {
 		resp, err := s.searchAI.Complete(ctx, baseURL, modelID, variant, current, bridge.ProtectedSystemBytes())
@@ -284,13 +291,11 @@ func (s *Server) completeSearchAIWithTools(ctx context.Context, baseURL, modelID
 			return resp, decodeErr
 		}
 		current = append([]protocol.OpenAIMessage(nil), original...)
-		if len(resp.Choices) > 0 && resp.Choices[0].Message != nil && strings.TrimSpace(resp.Choices[0].Message.Content) != "" {
-			current = append(current, protocol.OpenAIMessage{Role: "assistant", Content: resp.Choices[0].Message.Content})
+		correction := "The previous answer was not a valid tool request. Return exactly one tool request JSON object in the required format, with no markdown or explanation."
+		if originalRequest != "" {
+			correction += " Apply it to this original user request:\n" + originalRequest
 		}
-		current = append(current, protocol.OpenAIMessage{
-			Role:    "user",
-			Content: "The previous answer was not a valid tool request. Return exactly one tool request JSON object in the required format, with no markdown or explanation.",
-		})
+		current = append(current, protocol.OpenAIMessage{Role: "user", Content: correction})
 	}
 	return nil, errors.New("unreachable search-ai tool retry state")
 }

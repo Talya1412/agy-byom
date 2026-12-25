@@ -207,6 +207,11 @@ func truncatePromptBytes(s string, maxBytes int) string {
 	return s[:maxBytes]
 }
 
+// ExtractOpenAIMessageText flattens the text portions of an OpenAI message.
+func ExtractOpenAIMessageText(content any) string {
+	return extractOpenAIMessageText(content)
+}
+
 func extractOpenAIMessageText(content any) string {
 	switch v := content.(type) {
 	case string:
