@@ -84,13 +84,7 @@ func LaunchDedicatedChrome(ctx context.Context, cdpBaseURL string, headless bool
 	if resp, err := client.Get(base + "/json/version"); err == nil {
 		_ = resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
-			return LaunchResult{
-				OK:             true,
-				Port:           port,
-				ProfileDir:     profileDir,
-				Headless:       headless,
-				AlreadyRunning: true,
-			}, nil
+			return LaunchResult{}, fmt.Errorf("Chrome is already listening on port %s; stop it before launching again or switching visible/headless mode", port)
 		}
 	}
 

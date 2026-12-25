@@ -371,11 +371,7 @@ func TestLaunchDedicatedChromeGuardsAndAlreadyRunning(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	res, err := LaunchDedicatedChrome(context.Background(), srv.URL, true)
-	if err != nil {
-		t.Fatalf("LaunchDedicatedChrome already running: %v", err)
-	}
-	if !res.OK || !res.AlreadyRunning {
-		t.Fatalf("unexpected launch result: %+v", res)
+	if _, err := LaunchDedicatedChrome(context.Background(), srv.URL, true); err == nil {
+		t.Fatal("expected already-running launch error")
 	}
 }
