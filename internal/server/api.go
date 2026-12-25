@@ -1553,6 +1553,7 @@ func (s *Server) handleSearchAIConfigure(w http.ResponseWriter, r *http.Request)
 		emulated = []string{"read_file", "list_directory"}
 	}
 	prov := searchai.BuildProviderConfig(cdpURL, emulated)
+	defaultModel := prov.Models[0]
 
 	cfg := s.store.Get()
 	replaced := false
@@ -1565,15 +1566,19 @@ func (s *Server) handleSearchAIConfigure(w http.ResponseWriter, r *http.Request)
 			}
 			if len(existing.Models) > 0 {
 				prov.Models = existing.Models
-				modelIdx := 0
+				modelIdx := -1
 				for j := range prov.Models {
 					if prov.Models[j].ID == searchai.ModelID {
 						modelIdx = j
 						break
 					}
 				}
-				prov.Models[modelIdx].EmulatedTools = append([]string(nil), emulated...)
-				prov.Models[modelIdx].SupportsTools = len(emulated) > 0
+				if modelIdx >= 0 {
+					prov.Models[modelIdx].EmulatedTools = append([]string(nil), emulated...)
+					prov.Models[modelIdx].SupportsTools = len(emulated) > 0
+				} else {
+					prov.Models = append(prov.Models, defaultModel)
+				}
 			}
 			cfg.Providers[i] = prov
 			replaced = true
