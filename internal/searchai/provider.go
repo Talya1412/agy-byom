@@ -106,10 +106,12 @@ func NormalizeVariant(raw string) string {
 }
 
 func VariantForModelConfig(model config.ModelConfig) string {
-	text := strings.ToLower(model.ID + " " + model.Alias + " " + model.Name)
-	for _, variant := range []string{VariantCarbon, VariantNeon, VariantHelium} {
-		if strings.Contains(text, strings.ToLower(variant)) {
-			return variant
+	for _, text := range []string{model.ID, model.Alias, model.Name} {
+		lower := strings.ToLower(text)
+		for _, variant := range []string{VariantCarbon, VariantNeon, VariantHelium} {
+			if strings.Contains(lower, strings.ToLower(variant)) {
+				return variant
+			}
 		}
 	}
 	return VariantHydrogen
@@ -138,6 +140,12 @@ func normalizeModel(model *config.ModelConfig, emulated []string) {
 
 func MergeModelCatalog(existing []config.ModelConfig, emulated []string) []config.ModelConfig {
 	out := append([]config.ModelConfig(nil), existing...)
+	// Every model in this provider is executed by the same browser bridge, even
+	// when the user renames both its ID and alias. Apply emulation changes before
+	// catalog matching so turning emulation off cannot leave a renamed entry armed.
+	for i := range out {
+		normalizeModel(&out[i], emulated)
+	}
 	for _, def := range DefaultModelConfigs(emulated) {
 		idx := -1
 		for i := range out {
@@ -154,11 +162,10 @@ func MergeModelCatalog(existing []config.ModelConfig, emulated []string) []confi
 				}
 			}
 		}
-		if idx < 0 {
-			out = append(out, def)
+		if idx >= 0 {
 			continue
 		}
-		normalizeModel(&out[idx], emulated)
+		out = append(out, def)
 	}
 	return out
 }
