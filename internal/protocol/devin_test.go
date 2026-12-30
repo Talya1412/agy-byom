@@ -46,9 +46,9 @@ func TestApplyDevinEffort(t *testing.T) {
 		{"gpt-6-luna", "xhigh", "gpt-6-luna-xhigh", full},
 		{"gemini-3-7-flash", "high", "gemini-3-7-flash-high", flash},
 		// clamping to the configured ladder instead of emitting invalid uids:
-		{"gemini-3-7-flash", "max", "gemini-3-7-flash-high", flash},     // above ladder clamps up
-		{"gemini-3-7-flash", "xhigh", "gemini-3-7-flash-high", flash},   // above ladder clamps up
-		{"gemini-helium", "minimal", "gemini-helium-minimal", withMinimal}, // minimal exists here
+		{"gemini-3-7-flash", "max", "gemini-3-7-flash-high", flash},                     // above ladder clamps up
+		{"gemini-3-7-flash", "xhigh", "gemini-3-7-flash-high", flash},                   // above ladder clamps up
+		{"gemini-helium", "minimal", "gemini-helium-minimal", withMinimal},              // minimal exists here
 		{"swe-2-flash", "low", "swe-2-flash-medium", []string{"medium", "high", "max"}}, // below ladder clamps down
 		// no configured ladder: bare uid stays bare (standalone entries)
 		{"kimi-k2-7", "high", "kimi-k2-7", nil},
