@@ -481,6 +481,30 @@ func TestSubagentRoutingEnabledDefaultsAndClones(t *testing.T) {
 	}
 }
 
+func TestValidateConfigClientEndpoint(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Antigravity.ClientEndpoint = " http://127.0.0.1:50100/ "
+	if err := ValidateConfig(&cfg); err != nil {
+		t.Fatalf("ValidateConfig loopback clientEndpoint: %v", err)
+	}
+	if cfg.Antigravity.ClientEndpoint != "http://127.0.0.1:50100" {
+		t.Fatalf("clientEndpoint normalization = %q", cfg.Antigravity.ClientEndpoint)
+	}
+
+	for _, raw := range []string{
+		"http://127.0.0.1:50100/path",
+		"http://127.0.0.1:50100?x=1",
+		"http://user@127.0.0.1:50100",
+		"http://192.168.1.10:50100",
+	} {
+		bad := DefaultConfig()
+		bad.Antigravity.ClientEndpoint = raw
+		if err := ValidateConfig(&bad); err == nil {
+			t.Fatalf("ValidateConfig accepted clientEndpoint %q", raw)
+		}
+	}
+}
+
 func TestValidateConfigRejectsSubagentModeAliasesThatNormalizeToDuplicates(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Routing.SubagentRoutes = map[string]SubagentRouteConfig{

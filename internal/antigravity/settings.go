@@ -211,6 +211,9 @@ func ResolveHubSettingsPath(cfg config.Config) string {
 }
 
 func EndpointBase(cfg config.Config) string {
+	if endpoint := strings.TrimSuffix(strings.TrimSpace(cfg.Antigravity.ClientEndpoint), "/"); endpoint != "" {
+		return endpoint
+	}
 	host := strings.TrimSpace(cfg.Server.Host)
 	if host == "" {
 		host = config.DefaultListenHost

@@ -47,6 +47,17 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 		return err
 	}
 
+	cfg.Antigravity.ClientEndpoint = strings.TrimSuffix(strings.TrimSpace(cfg.Antigravity.ClientEndpoint), "/")
+	if cfg.Antigravity.ClientEndpoint != "" {
+		if err := ValidateUpstreamURL(cfg.Antigravity.ClientEndpoint, cfg.Server.AllowInsecureLAN); err != nil {
+			return fmt.Errorf("antigravity.clientEndpoint: %w", err)
+		}
+		u, err := url.Parse(cfg.Antigravity.ClientEndpoint)
+		if err != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return errors.New("antigravity.clientEndpoint must be an origin without path, query, or fragment")
+		}
+	}
+
 	seenProviders := make(map[string]bool)
 	seenAliases := make(map[string]bool)
 	for i := range cfg.Providers {

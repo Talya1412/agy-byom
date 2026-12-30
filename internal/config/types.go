@@ -222,7 +222,12 @@ type AntigravityConfig struct {
 	// HubSettingsPath is the settings.json read by the `agy --hub` process the
 	// Antigravity IDE 2.9+ extension spawns (app_data_dir=antigravity).
 	// Default: ~/.gemini/antigravity/settings.json.
-	HubSettingsPath   string `json:"hubSettingsPath,omitempty"`
+	HubSettingsPath string `json:"hubSettingsPath,omitempty"`
+	// ClientEndpoint optionally replaces the gateway listen address written into
+	// Antigravity settings and launch environment. Use it for a local front proxy
+	// (for example an inspection/compatibility layer) that forwards back to this
+	// gateway; the gateway itself still binds server.host/server.port.
+	ClientEndpoint    string `json:"clientEndpoint,omitempty"`
 	ExposeTierAliases bool   `json:"exposeTierAliases"` // Also register byom-fast / byom-pro smart aliases
 	ModelPrefix       string `json:"modelPrefix"`       // Prefix in Antigravity model picker, e.g., "byom/"
 	// UnlockOrchestrator injects Antigravity's tier-gated "Orchestrator" mode

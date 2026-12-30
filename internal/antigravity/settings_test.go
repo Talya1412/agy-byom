@@ -351,6 +351,19 @@ func TestEndpointBaseIPv6(t *testing.T) {
 	}
 }
 
+func TestEndpointBaseClientEndpoint(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Antigravity.ClientEndpoint = " http://127.0.0.1:50100/ "
+	if got := EndpointBase(cfg); got != "http://127.0.0.1:50100" {
+		t.Fatalf("EndpointBase clientEndpoint = %q", got)
+	}
+	addModel(&cfg, "chain")
+	models := BuildCustomModelsList(cfg)
+	if len(models) != 1 || models[0].ModelName != "gemini-api://http://127.0.0.1:50100/models/chain-model" {
+		t.Fatalf("BuildCustomModelsList clientEndpoint = %+v", models)
+	}
+}
+
 func TestParseAgyVersion(t *testing.T) {
 	cases := []struct {
 		in                  string
